@@ -1,42 +1,16 @@
 /// The spiking network: layers of leaky integrate-and-fire neurons joined by synapses that learn
 /// from reward-modulated spike-timing-dependent plasticity (R-STDP).
 ///
-/// The first layer is smell (left half, right half) and the last is the motors (left half, right
+/// The first layer is the senses, in equal groups, and the last is the motors (left half, right
 /// half). Any layers between are hidden: nothing tells them what to stand for.
 namespace spike
 
-pub const SENSE: u64 = 10
 pub const MOTOR: u64 = 5
 
 /// Every step is one millisecond of the creature's life.
 pub const DT: f64 = 0.001
 /// Learning is applied once every this many steps, which changes little and saves much work.
 pub const BATCH: u64 = 5
-
-@derive(Copy, Eq)
-pub enum Shape {
-    Direct
-    OneHidden
-    TwoHidden
-}
-
-/// The shape with this many hidden layers; more than two counts as two.
-pub fn Shape.with_hidden(layers: u64) -> Shape {
-    match layers {
-        0 => .Direct
-        1 => .OneHidden
-        _ => .TwoHidden
-    }
-}
-
-/// How many neurons each layer has, from smell to motors.
-pub fn Shape.sizes(s: Shape) -> Vec<u64> {
-    match s {
-        .Direct => [20, 10]
-        .OneHidden => [20, 16, 10]
-        .TwoHidden => [20, 16, 12, 10]
-    }
-}
 
 /// The numbers that shape the network. Times are in seconds.
 pub struct Tuning {
@@ -65,13 +39,17 @@ pub struct Tuning {
     pub depression: f64 = 0.4
     pub rate: f64 = 0.03
     pub hidden_rate: f64 = 0.03
-    /// Hidden synapses also learn from plain spike timing, as if this much dopamine were always there.
+    /// Hidden synapses also learn from plain spike timing, as if this much dopamine were always
+    /// there. The first number is for the first hidden layer.
     pub hidden_free: f64 = 0.5
+    pub deep_free: f64 = 0.5
     /// Slow restlessness in each motor side. It makes the creature try turns it wasn't told to.
     pub babble: f64 = 0.15
     pub tau_babble: f64 = 0.4
     /// How quickly dopamine gets used to good news.
     pub tau_expect: f64 = 0.7
+    /// How much moving away from poison matters next to moving toward food.
+    pub fear: f64 = 1.0
 }
 
 pub struct Brain {
@@ -102,8 +80,7 @@ pub struct Brain {
     pub saved_dopamine: f64
 }
 
-pub fn Brain.new(shape: Shape, move t: Tuning, mut rng: std.rand.Rng) -> Brain {
-    let sizes = shape.sizes()
+pub fn Brain.new(move sizes: Vec<u64>, move t: Tuning, mut rng: std.rand.Rng) -> Brain {
     let first: Vec<u64> = []
     let offset: Vec<u64> = []
     let neurons: u64 = 0
@@ -152,14 +129,14 @@ priv fn integrate(mut b: Brain, k: u64, input: f64, mut rng: std.rand.Rng) {
     }
 }
 
-/// One millisecond. `left` and `right` are the smell drives, from 0 to 1.
-pub fn Brain.step(mut b: Brain, left: f64, right: f64, learning: bool, mut rng: std.rand.Rng) {
+/// One millisecond. `senses` has one drive, from 0 to 1, for each equal group of sense neurons.
+pub fn Brain.step(mut b: Brain, senses: Vec<f64>, learning: bool, mut rng: std.rand.Rng) {
     let last = b.sizes.len() - 1
     let motors = b.first[last]
     let span = b.t.sense_high - b.t.sense_low
-    for i in 0..2 * SENSE {
-        let smell = if i < SENSE { left } else { right }
-        let input = b.t.sense_low + span * smell
+    let group = b.sizes[0] / senses.len()
+    for i in 0..b.sizes[0] {
+        let input = b.t.sense_low + span * senses[i / group]
         integrate(mut b, i, input, mut rng)
     }
     for l in 1..last {
@@ -243,8 +220,8 @@ priv fn mark(mut b: Brain) {
 }
 
 /// Turns the marks into lasting change: dopamine above normal strengthens marked synapses and
-/// dopamine below normal weakens them. A neuron's synapses compete for a fixed supply, so one
-/// can only grow at the expense of the others. Every layer hears the same dopamine.
+/// dopamine below normal weakens them. Synapses compete for a fixed supply, so one can only grow
+/// at the expense of others. Every layer hears the same dopamine.
 pub fn Brain.reinforce(mut b: Brain, dopamine: f64) {
     b.saved_dopamine += dopamine
     b.waiting += 1
@@ -255,18 +232,18 @@ pub fn Brain.reinforce(mut b: Brain, dopamine: f64) {
         let wide = b.sizes[l + 1]
         let tall = b.sizes[l]
         let hidden = l < last
-        let signal = b.saved_dopamine + (if hidden { b.t.hidden_free * BATCH.to_f64() } else { 0.0 })
+        let free = if !hidden { 0.0 } else if l == 0 { b.t.hidden_free } else { b.t.deep_free }
+        let signal = b.saved_dopamine + free * BATCH.to_f64()
         let step = (if hidden { b.t.hidden_rate } else { b.t.rate }) * signal * DT
-        // Onto a hidden layer the competition runs both ways: a neuron that listens more to one
-        // input must listen less to another. That is what makes hidden neurons specialise.
+        // The competition runs both ways: a neuron that listens more to one input must listen less
+        // to another. It makes hidden neurons specialise and keeps the motors balanced, so the
+        // creature can't drift into turning in circles.
         let column: Vec<f64> = Vec.filled(wide, 0.0)
         let all = 0.0
-        if hidden {
-            for i in 0..tall {
-                for j in 0..wide { column[j] += b.elig[b.offset[l] + i * wide + j] / tall.to_f64() }
-            }
-            for j in 0..wide { all += column[j] / wide.to_f64() }
+        for i in 0..tall {
+            for j in 0..wide { column[j] += b.elig[b.offset[l] + i * wide + j] / tall.to_f64() }
         }
+        for j in 0..wide { all += column[j] / wide.to_f64() }
         for i in 0..tall {
             let row = b.offset[l] + i * wide
             let mean = 0.0
@@ -283,44 +260,3 @@ pub fn Brain.reinforce(mut b: Brain, dopamine: f64) {
     b.saved_dopamine = 0.0
 }
 
-/// How much of each smell side's influence reaches the opposite motor side, following every path
-/// through the layers: 0.5 is no preference and 1 is fully crossed.
-pub fn Brain.crossed(b: Brain) -> (f64, f64) {
-    let left = share_to_right(b, 0)
-    let right = share_to_right(b, SENSE)
-    (left, 1.0 - right)
-}
-
-priv fn share_to_right(b: Brain, from: u64) -> f64 {
-    let flow: Vec<f64> = Vec.filled(2 * SENSE, 0.0)
-    for i in 0..SENSE { flow[from + i] = 0.1 }
-    for l in 0..b.sizes.len() - 1 {
-        let wide = b.sizes[l + 1]
-        let next: Vec<f64> = Vec.filled(wide, 0.0)
-        for i in 0..b.sizes[l] {
-            let row = b.offset[l] + i * wide
-            let sum = 1.0e-9
-            for j in 0..wide { sum += b.w[row + j] }
-            for j in 0..wide { next[j] += flow[i] * b.w[row + j] / sum }
-        }
-        flow = next
-    }
-    let right = 0.0
-    for j in 0..MOTOR { right += flow[MOTOR + j] }
-    right
-}
-
-/// Sets an answer by hand: each half of a layer drives one half of the next, and the last step
-/// crosses over. It shows about how well this body can do, to measure learning against.
-pub fn Brain.wire_by_hand(mut b: Brain) {
-    let last = b.sizes.len() - 2
-    for l in 0..last + 1 {
-        let wide = b.sizes[l + 1]
-        for i in 0..b.sizes[l] {
-            for j in 0..wide {
-                let same = (i < b.sizes[l] / 2) == (j < wide / 2)
-                b.w[b.offset[l] + i * wide + j] = if same == (l != last) { 1.0 } else { 0.0 }
-            }
-        }
-    }
-}
