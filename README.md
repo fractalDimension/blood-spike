@@ -68,3 +68,7 @@ old level about 11 minutes later with no hidden layer, and about 8 or 9 with one
 `brain.blood` is the network and its learning rule, `task.blood` the tasks and their brains,
 `world.blood` the creature and its surroundings, `web.blood` what the page calls, `main.blood` the
 command line, and `viewer/index.html` the page.
+
+## Also here
+
+[`antenna/`](antenna/README.md): a 200-neuron brain that learns where to point an antenna to hear passing planes.

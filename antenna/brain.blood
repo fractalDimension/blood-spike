@@ -1,0 +1,283 @@
+/// The brain: 200 spiking neurons that choose where to point, and learn from how well they heard.
+///
+/// - 72 bearing neurons, each excited by planes near its own direction.
+/// - 72 heading neurons, each standing for one antenna direction. Neighbours excite each other.
+/// - 16 inhibitory neurons that quiet all heading neurons, so only one group can win.
+/// - 40 expectation neurons, whose firing rate is the score the brain expects for this plane.
+///
+/// Bearing neurons connect to all heading and all expectation neurons, and only those synapses learn.
+/// In a direction it has often seen planes in, the brain explores less and learns more slowly. If
+/// scores stay far below what it expects, as after a move, it goes back to exploring everywhere.
+namespace tracker
+
+pub const QUIET: u64 = 16
+pub const EXPECT: u64 = 40
+pub const HEADING: u64 = RING
+pub const QUIETING: u64 = 2 * RING
+pub const EXPECTING: u64 = 2 * RING + QUIET
+pub const NEURONS: u64 = 2 * RING + QUIET + EXPECT
+/// One step is a millisecond, and one thought is this many.
+pub const DT: f64 = 0.001
+pub const THOUGHT: u64 = 250
+/// The heading is read from the spikes after this step, once one group has won.
+pub const SETTLED: u64 = 100
+
+/// Times are in seconds, angles in degrees and scores in dB.
+pub struct Tuning {
+    pub tau_membrane: f64 = 0.020
+    pub tau_synapse: f64 = 0.010
+    pub tau_stdp: f64 = 0.020
+    pub noise: f64 = 0.05
+    pub sense_low: f64 = 0.5
+    pub sense_high: f64 = 2.0
+    pub sense_width: f64 = 8.0
+    pub bias: f64 = 0.7
+    pub gain: f64 = 0.45
+    /// Excitation between neighbouring heading neurons.
+    pub friends: f64 = 0.35
+    pub friend_width: f64 = 12.0
+    pub inhibition: f64 = 0.5
+    /// Restlessness: before each thought, some directions get a random push.
+    pub babble: f64 = 0.25
+    pub babble_width: f64 = 20.0
+    /// How long the marks left by a thought last while the antenna turns and listens.
+    pub tau_eligibility: f64 = 8.0
+    /// Learning rate for planes in an unfamiliar direction, and in a fully familiar one.
+    pub rate: f64 = 0.004
+    pub calm_rate: f64 = 0.0005
+    /// The same for the random push.
+    pub calm_babble: f64 = 0.08
+    /// How many looks make a direction familiar, and how bad the running surprise in dB must be,
+    /// averaged over `mood_looks`, for everything to feel unfamiliar again.
+    pub settle: f64 = 300.0
+    pub upset: f64 = 2.5
+    pub mood_looks: f64 = 40.0
+    pub expect_bias: f64 = 0.8
+    pub expect_gain: f64 = 0.35
+    pub expect_rate: f64 = 0.004
+    /// Spikes a second per expectation neuron that stand for 0 dB, and for each dB above it.
+    pub expect_zero: f64 = 25.0
+    pub expect_slope: f64 = 2.0
+}
+
+pub struct Brain {
+    pub t: Tuning
+    pub v: Vec<f64>
+    pub rest: Vec<u64>
+    pub fired: Vec<bool>
+    pub drive: Vec<f64>
+    pub trace: Vec<f64>
+    /// Spikes in the latest thought, and since the viewer last looked.
+    pub spikes: Vec<u64>
+    pub count: Vec<u64>
+    /// From bearing neuron `i` to heading neuron `j` at `i * RING + j`. Always within 0 to 1.
+    pub w: Vec<f64>
+    pub elig: Vec<f64>
+    /// The same, to expectation neurons.
+    pub wx: Vec<f64>
+    pub pre: Vec<f64>
+    pub push: Vec<f64>
+    /// How familiar each bearing is, from 0 to 1, and the running average of dopamine.
+    pub known: Vec<f64>
+    pub mood: f64
+    /// How restless the latest thought was, from 0 to 1.
+    pub restless: f64
+    /// What each bearing neuron takes in from the plane now being thought about.
+    pub sight: Vec<f64>
+    pub friend: Vec<f64>
+    /// Readout.
+    pub sum_x: f64
+    pub sum_y: f64
+    pub step: u64
+    pub heading: f64
+    pub expected: f64
+}
+
+pub fn Brain.new(move t: Tuning, mut rng: std.rand.Rng) -> Brain {
+    let w: Vec<f64> = []
+    for _ in 0..RING * RING { w.push(rng.range_f64(0.25, 0.35)) }
+    let wx: Vec<f64> = []
+    for _ in 0..RING * EXPECT { wx.push(rng.range_f64(0.25, 0.35)) }
+    let friend: Vec<f64> = []
+    let total = 0.0
+    for d in 0..RING {
+        let x = apart(0.0, STEP * d.to_f64()) / t.friend_width
+        let g = if d == 0 { 0.0 } else { std.f64.exp(-0.5 * x * x) }
+        friend.push(g)
+        total += g
+    }
+    for d in 0..RING { friend[d] = friend[d] / total }
+    Brain {
+        t, w, wx, friend
+        v: Vec.filled(NEURONS, 0.0)
+        rest: Vec.filled(NEURONS, 0)
+        fired: Vec.filled(NEURONS, false)
+        drive: Vec.filled(NEURONS, 0.0)
+        trace: Vec.filled(NEURONS, 0.0)
+        spikes: Vec.filled(NEURONS, 0)
+        count: Vec.filled(NEURONS, 0)
+        elig: Vec.filled(RING * RING, 0.0)
+        pre: Vec.filled(RING, 0.0)
+        push: Vec.filled(RING, 0.0)
+        known: Vec.filled(RING, 0.0)
+        mood: 0.0, restless: 1.0
+        sight: Vec.filled(RING, 0.0)
+        sum_x: 0.0, sum_y: 0.0, step: 0, heading: 0.0, expected: 0.0
+    }
+}
+
+/// Starts a thought about a plane at `bearing`: clears the last one and draws a new random push
+/// for each direction.
+pub fn Brain.begin(mut b: Brain, bearing: f64, mut rng: std.rand.Rng) {
+    for k in 0..NEURONS {
+        b.v[k] = rng.unit() * 0.6
+        b.rest[k] = 0
+        b.drive[k] = 0.0
+        b.trace[k] = 0.0
+        b.spikes[k] = 0
+    }
+    for i in 0..b.elig.len() { b.elig[i] = 0.0 }
+    for i in 0..RING {
+        b.pre[i] = 0.0
+        b.push[i] = 0.0
+        let x = apart(bearing, STEP * i.to_f64()) / b.t.sense_width
+        b.sight[i] = b.t.sense_low + (b.t.sense_high - b.t.sense_low) * std.f64.exp(-0.5 * x * x)
+    }
+    // A few smooth random waves around the ring make bumps that no single neuron owns.
+    let waves = (180.0 / b.t.babble_width / 1.5).to_u64()
+    b.restless = 1.0 - b.known[(turn(bearing + STEP / 2.0) / STEP).to_u64() % RING]
+    let babble = b.t.calm_babble + (b.t.babble - b.t.calm_babble) * b.restless
+    let size = babble / std.f64.sqrt(waves.to_f64())
+    for k in 1..=waves {
+        let p = size * rng.normal()
+        let q = size * rng.normal()
+        for j in 0..RING {
+            let a = radians(STEP * (j * k).to_f64())
+            b.push[j] += p * std.f64.cos(a) + q * std.f64.sin(a)
+        }
+    }
+    b.sum_x = 0.0
+    b.sum_y = 0.0
+    b.step = 0
+}
+
+/// Advances one neuron by a millisecond.
+priv fn integrate(mut b: Brain, k: u64, input: f64, mut rng: std.rand.Rng) {
+    b.fired[k] = false
+    if b.rest[k] > 0 {
+        b.rest[k] -= 1
+        return
+    }
+    let v = b.v[k] + (input - b.v[k]) * DT / b.t.tau_membrane + b.t.noise * 3.4641 * (rng.unit() - 0.5)
+    if v >= 1.0 {
+        b.v[k] = 0.0
+        b.rest[k] = 3
+        b.fired[k] = true
+        b.spikes[k] += 1
+        b.count[k] += 1
+    } else {
+        b.v[k] = std.f64.max(v, 0.0)
+    }
+}
+
+/// One millisecond of thinking.
+pub fn Brain.think(mut b: Brain, mut rng: std.rand.Rng) {
+    let hush = 0.0
+    for k in QUIETING..EXPECTING { hush += b.drive[k] / QUIET.to_f64() }
+    // `drive` of a bearing neuron isn't used, as nothing connects to them.
+    for i in 0..RING {
+        let input = b.sight[i]
+        integrate(mut b, i, input, mut rng)
+    }
+    for j in 0..RING {
+        let k = HEADING + j
+        integrate(mut b, k, b.t.bias + b.push[j] + b.drive[k] - b.t.inhibition * hush, mut rng)
+    }
+    for k in QUIETING..EXPECTING { integrate(mut b, k, b.drive[k], mut rng) }
+    for k in EXPECTING..NEURONS { integrate(mut b, k, b.t.expect_bias + b.drive[k], mut rng) }
+
+    let keep = 1.0 - DT / b.t.tau_synapse
+    let fade = 1.0 - DT / b.t.tau_stdp
+    for k in 0..NEURONS {
+        b.drive[k] = b.drive[k] * keep
+        b.trace[k] = b.trace[k] * fade
+    }
+    b.step += 1
+    for i in 0..RING {
+        if b.fired[i] {
+            b.trace[i] += 1.0
+            b.pre[i] += 1.0
+            for j in 0..RING { b.drive[HEADING + j] += b.t.gain * b.w[i * RING + j] }
+            for j in 0..EXPECT { b.drive[EXPECTING + j] += b.t.expect_gain * b.wx[i * EXPECT + j] }
+        }
+    }
+    for j in 0..RING {
+        if b.fired[HEADING + j] {
+            for d in 1..RING { b.drive[HEADING + (j + d) % RING] += b.t.friends * b.friend[d] * 4.0 }
+            for k in QUIETING..EXPECTING { b.drive[k] += 0.35 }
+            if b.step > SETTLED {
+                let a = radians(STEP * j.to_f64())
+                b.sum_x += std.f64.sin(a)
+                b.sum_y += std.f64.cos(a)
+                // A heading spike marks the synapses from bearing neurons that have just fired.
+                for i in 0..RING { b.elig[i * RING + j] += b.trace[i] }
+            }
+        }
+    }
+    for k in QUIETING..EXPECTING {
+        if b.fired[k] { b.drive[k] += 1.0 }
+    }
+}
+
+/// Reads out the thought: which way to point, and what score to expect.
+pub fn Brain.decide(mut b: Brain) {
+    if b.sum_x != 0.0 || b.sum_y != 0.0 {
+        b.heading = turn(std.f64.atan2(b.sum_x, b.sum_y) * 180.0 / std.f64.PI)
+    }
+    let spikes: u64 = 0
+    for k in EXPECTING..NEURONS { spikes += b.spikes[k] }
+    let hertz = spikes.to_f64() / EXPECT.to_f64() / (THOUGHT.to_f64() * DT)
+    b.expected = (hertz - b.t.expect_zero) / b.t.expect_slope
+}
+
+/// Dopamine arrives: how much better the antenna heard than expected, in dB. `waited` is how long
+/// ago the thought was. Marked synapses strengthen if it is above zero and weaken if below, and
+/// the synapses of each bearing neuron compete, so one grows at the expense of the others.
+pub fn Brain.reinforce(mut b: Brain, dopamine: f64, waited: f64) {
+    let left = std.f64.exp(-waited / b.t.tau_eligibility)
+    b.mood += (dopamine - b.mood) / b.t.mood_looks
+    if b.mood < -b.t.upset {
+        for i in 0..RING { b.known[i] = 0.0 }
+        b.mood = 0.0
+    }
+    for i in 0..RING {
+        let rate = left * dopamine * (b.t.calm_rate + (b.t.rate - b.t.calm_rate) * (1.0 - b.known[i]))
+        if b.pre[i] > 0.0 {
+            let mean = 0.0
+            for j in 0..RING { mean += b.elig[i * RING + j] / RING.to_f64() }
+            for j in 0..RING {
+                let k = i * RING + j
+                b.w[k] = std.f64.clamp(b.w[k] + rate * (b.elig[k] - mean), 0.0, 1.0)
+            }
+            for j in 0..EXPECT {
+                let k = i * EXPECT + j
+                b.wx[k] = std.f64.clamp(b.wx[k] + b.t.expect_rate * left * dopamine * b.pre[i] * 0.1, 0.0, 1.0)
+            }
+            // About 14 spikes is a bearing neuron at full drive.
+            b.known[i] += (1.0 - b.known[i]) * std.f64.min(b.pre[i] / 14.0, 1.0) / b.t.settle
+        }
+    }
+}
+
+/// The heading each bearing neuron votes for, from its synapses alone.
+pub fn Brain.belief(b: Brain, i: u64) -> f64 {
+    let x = 0.0
+    let y = 0.0
+    for j in 0..RING {
+        let a = radians(STEP * j.to_f64())
+        let w = b.w[i * RING + j]
+        x += w * w * std.f64.sin(a)
+        y += w * w * std.f64.cos(a)
+    }
+    turn(std.f64.atan2(x, y) * 180.0 / std.f64.PI)
+}

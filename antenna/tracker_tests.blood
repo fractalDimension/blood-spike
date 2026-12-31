@@ -1,0 +1,100 @@
+namespace tracker
+
+test "bearings wrap around" {
+    assert turn(-10.0) == 350.0 && turn(730.0) == 10.0
+    assert apart(350.0, 10.0) == 20.0 && apart(10.0, 350.0) == -20.0
+}
+
+test "the beam is half as strong 25 degrees off its nose, and weak behind" {
+    let nose = yagi(0.0)
+    assert std.f64.abs(to_db(nose) - PEAK_DBI) < 0.001
+    assert std.f64.abs(yagi(25.0) / nose - 0.5) < 0.001
+    assert std.f64.abs(to_db(yagi(180.0)) - (PEAK_DBI - BACK_DB)) < 0.001
+}
+
+test "in an open field a signal comes one way, from the plane" {
+    let r = Room.preset(2)
+    for b in 0..36 {
+        let paths = r.paths(10.0 * b.to_f64() + 3.0, r.x, r.y)
+        assert paths.len() == 1
+        assert std.f64.abs(apart(paths[0].bearing, 10.0 * b.to_f64() + 3.0)) < 0.01
+        assert std.f64.abs(arriving(paths) - 1.0) < 0.001
+    }
+    let map = r.map()
+    for i in 0..RING {
+        for j in 0..RING { assert map[i * RING + i] >= map[i * RING + j] }
+    }
+}
+
+test "in a room some planes are heard better by way of a reflection" {
+    let map = Room.preset(0).map()
+    let better: u64 = 0
+    for i in 0..RING {
+        let top = -100.0
+        for j in 0..RING { top = std.f64.max(top, map[i * RING + j]) }
+        if top - map[i * RING + i] > 3.0 { better += 1 }
+    }
+    assert better > 5 && better < 40
+}
+
+test "a wave through a window is stronger than one through the wall beside it" {
+    let r = Room.preset(2)
+    r.south = Wall { loss: 12.0, mirror: 0.0, from: 2.0, to: 3.0 }
+    let through = arriving(r.paths(180.0, 2.5, 2.5))
+    let beside = arriving(r.paths(180.0, 1.0, 2.5))
+    assert std.f64.abs(to_db(through) + 2.0) < 0.001 && std.f64.abs(to_db(beside) + 12.0) < 0.001
+}
+
+test "the same seed gives the same life" {
+    let a = Sim.new(0, 7, true, .Signal, 40.0, Tuning {})
+    let b = Sim.new(0, 7, true, .Signal, 40.0, Tuning {})
+    a.run_until(600.0)
+    b.run_until(600.0)
+    assert a.brain.w == b.brain.w && a.pointing == b.pointing && a.looks == b.looks
+}
+
+test "with learning off the synapses never change, and with it on they stay in bounds" {
+    let still = Sim.new(0, 5, false, .Signal, 40.0, Tuning {})
+    let before = still.brain.w.clone()
+    still.run_until(600.0)
+    assert still.brain.w == before
+    let s = Sim.new(0, 5, true, .Signal, 40.0, Tuning {})
+    s.run_until(1800.0)
+    assert s.brain.w != before
+    for w in s.brain.w { assert w >= 0.0 && w <= 1.0 }
+    for w in s.brain.wx { assert w >= 0.0 && w <= 1.0 }
+}
+
+test "an empty sky teaches nothing and time still passes" {
+    let s = Sim.new(0, 5, true, .Signal, 0.0001, Tuning {})
+    s.planes = []
+    let before = s.brain.w.clone()
+    s.run_until(4000.0)
+    assert s.looks == 0 && s.rounds.len() == 2 && s.brain.w == before
+}
+
+/// Six hours in the first room. The untrained brain points at random, well below 0 dB.
+test "it learns to beat the calculated direction where reflections mislead it" {
+    let rounds = total("learner", 1, 6, 0, 40.0)
+    let r = rounds[11]
+    assert r.brain / r.looks > 2.5
+    assert r.hard_brain / r.hard > r.hard_calculated / r.hard + 2.0
+    let idle = total("untrained", 1, 1, 0, 40.0)
+    assert idle[1].brain / idle[1].looks < 0.0
+}
+
+test "the page can create, run, read, move and free a device" {
+    let h = web_new(0, 9, 40.0)
+    let out: Vec<f64> = Vec.filled(6000, 0.0)
+    web_run(h, 3)
+    assert web_read(h, mut out) == AT_ROUNDS.to_u32()
+    assert out[1] == 3.0 && out[0] > 7.0
+    let spikes = 0.0
+    for k in 0..NEURONS { spikes += out[AT_SPIKES + k] }
+    assert spikes > 200.0
+    assert web_map(h, mut out) == 5184
+    web_move(h, 1, 0.0)
+    assert web_read(h, mut out) > 0 && out[16] == 4.5
+    web_free(h)
+    assert web_read(h, mut out) == 0
+}
