@@ -1,0 +1,262 @@
+/// The radio side: how a plane's signal reaches a shelf inside a room, and what an antenna hears.
+///
+/// Seen from above, the room is a rectangle. Bearings are in degrees clockwise from north. Signals
+/// come through a wall or window, bounce off walls, and may first bounce off a building outside.
+/// Every path has its own length, so paths add up or cancel out as the plane moves.
+namespace tracker
+
+/// 1090 MHz, in metres.
+pub const WAVELENGTH: f64 = 0.275
+/// Directions are cut into this many steps, for neurons and for maps.
+pub const RING: u64 = 72
+pub const STEP: f64 = 5.0
+/// The moving antenna: a Yagi about a foot long. Beam width is where the power has halved.
+pub const PEAK_DBI: f64 = 9.0
+pub const BEAM: f64 = 50.0
+pub const BACK_DB: f64 = 15.0
+/// The fixed antenna hears all directions alike.
+pub const FIXED_DBI: f64 = 2.0
+/// Clutter in the room sends this share of the arriving power around at random.
+pub const CLUTTER: f64 = 0.15
+
+pub fn from_db(db: f64) -> f64 { std.f64.exp(db * 0.2302585092994046) }
+
+pub fn to_db(power: f64) -> f64 { 10.0 * std.f64.log10(std.f64.max(power, 1.0e-30)) }
+
+pub fn radians(degrees: f64) -> f64 { degrees * std.f64.PI / 180.0 }
+
+/// Any angle, brought within 0 to 360.
+pub fn turn(degrees: f64) -> f64 { degrees - 360.0 * std.f64.floor(degrees / 360.0) }
+
+/// How far `b` is clockwise from `a`, within -180 to 180.
+pub fn apart(a: f64, b: f64) -> f64 { turn(b - a + 180.0) - 180.0 }
+
+/// Power gain of the moving antenna for a signal this many degrees off its nose.
+pub fn yagi(off: f64) -> f64 {
+    let x = off / BEAM
+    from_db(PEAK_DBI) * std.f64.max(std.f64.exp(-2.772588722 * x * x), from_db(-BACK_DB))
+}
+
+/// One wall. `loss` is what the signal loses going through, and `mirror` is the share of amplitude
+/// it bounces back. Between `from` and `to` metres along the wall there is a window.
+@derive(Copy)
+pub struct Wall {
+    pub loss: f64
+    pub mirror: f64
+    pub from: f64 = 0.0
+    pub to: f64 = 0.0
+}
+
+/// A building across the street: it blocks what is behind it and reflects what is in front.
+@derive(Copy)
+pub struct Facade {
+    /// The bearings it covers, seen from the room.
+    pub from: f64
+    pub to: f64
+    /// The bearing its wall faces.
+    pub faces: f64
+    pub metres: f64
+}
+
+pub struct Room {
+    pub name: str
+    pub wide: f64
+    pub deep: f64
+    pub north: Wall
+    pub east: Wall
+    pub south: Wall
+    pub west: Wall
+    pub facade: Facade
+    /// Where the shelf is, from the south-west corner.
+    pub x: f64
+    pub y: f64
+}
+
+/// One way in: where it arrives from, and its strength as a complex number.
+@derive(Copy)
+pub struct Path {
+    pub bearing: f64
+    pub re: f64
+    pub im: f64
+    /// How many walls of the room it bounced off, and whether it came by way of the building outside.
+    pub bounces: u64
+    pub echo: bool
+}
+
+/// Room 0 has a south window and its shelf by the west wall. Room 1 has an east window and the
+/// shelf on the far side. Room 2 is an open field, where the calculated direction is right.
+pub fn Room.preset(which: u64) -> Room {
+    match which {
+        0 => Room {
+            name: "south window", wide: 5.0, deep: 4.0, x: 1.1, y: 1.2
+            north: Wall { loss: 10.0, mirror: 0.45 }
+            east: Wall { loss: 12.0, mirror: 0.5 }
+            south: Wall { loss: 12.0, mirror: 0.5, from: 0.5, to: 2.7 }
+            west: Wall { loss: 18.0, mirror: 0.85 }
+            facade: Facade { from: 135.0, to: 215.0, faces: 350.0, metres: 25.0 }
+        }
+        1 => Room {
+            name: "east window", wide: 4.5, deep: 3.5, x: 3.3, y: 2.4
+            north: Wall { loss: 18.0, mirror: 0.85 }
+            east: Wall { loss: 12.0, mirror: 0.5, from: 1.2, to: 3.2 }
+            south: Wall { loss: 10.0, mirror: 0.45 }
+            west: Wall { loss: 10.0, mirror: 0.45 }
+            facade: Facade { from: 50.0, to: 120.0, faces: 262.0, metres: 20.0 }
+        }
+        2 => Room {
+            name: "open field", wide: 5.0, deep: 5.0, x: 2.5, y: 2.5
+            north: Wall { loss: 0.0, mirror: 0.0 }
+            east: Wall { loss: 0.0, mirror: 0.0 }
+            south: Wall { loss: 0.0, mirror: 0.0 }
+            west: Wall { loss: 0.0, mirror: 0.0 }
+            facade: Facade { from: 0.0, to: 0.0, faces: 0.0, metres: 0.0 }
+        }
+        _ => Room.random(which)
+    }
+}
+
+/// A room drawn at random: two outside walls, one with a window, one wall that may be backed by
+/// metal, and a building across the street. The shelf is within 2 metres of the window.
+pub fn Room.random(seed: u64) -> Room {
+    let g = std.rand.seeded(seed)
+    let wide = g.range_f64(3.0, 6.0)
+    let deep = g.range_f64(3.0, 5.0)
+    let side = g.below(4)
+    let length = if side % 2 == 0 { wide } else { deep }
+    let size = g.range_f64(1.0, 2.2)
+    let from = g.range_f64(0.2, length - size - 0.2)
+    let walls: Vec<Wall> = []
+    let other = (side + 1 + 2 * g.below(2)) % 4
+    let metal = (side + 1 + g.below(3)) % 4
+    for k in 0..4 {
+        let outside = k == side || k == other
+        let w = if k == metal { Wall { loss: 18.0, mirror: 0.85 } }
+            else if outside { Wall { loss: g.range_f64(8.0, 14.0), mirror: 0.5 } }
+            else { Wall { loss: g.range_f64(6.0, 12.0), mirror: 0.45 } }
+        if k == side {
+            w.from = from
+            w.to = from + size
+        }
+        walls.push(w)
+    }
+    // Along the window wall, and in from it.
+    let along = std.f64.clamp(from + g.range_f64(-0.5, size + 0.5), 0.3, length - 0.3)
+    let inward = g.range_f64(0.4, 2.0)
+    let (x, y) = match side {
+        0 => (along, deep - inward)
+        1 => (wide - inward, along)
+        2 => (along, inward)
+        _ => (inward, along)
+    }
+    let middle = 90.0 * side.to_f64() + g.range_f64(-25.0, 25.0)
+    let half = g.range_f64(20.0, 45.0)
+    Room {
+        name: "random", wide, deep, x, y
+        north: walls[0], east: walls[1], south: walls[2], west: walls[3]
+        facade: Facade { from: middle - half, to: middle + half, faces: turn(middle + 180.0 + g.range_f64(-15.0, 15.0)), metres: g.range_f64(12.0, 40.0) }
+    }
+}
+
+priv fn covers(f: Facade, bearing: f64) -> bool { f.to > f.from && turn(bearing - f.from) <= f.to - f.from }
+
+/// Every way a signal from a plane at `bearing` reaches the point `x`, `y`.
+pub fn Room.paths(r: Room, bearing: f64, x: f64, y: f64) -> Vec<Path> {
+    let out: Vec<Path> = []
+    let b = turn(bearing)
+    let direct = if covers(r.facade, b) { from_db(-14.0 / 2.0) } else { 1.0 }
+    enter(r, b, direct, 0.0, x, y, mut out)
+    if r.facade.to > r.facade.from {
+        // The plane as a mirror image in the building's wall.
+        let image = turn(2.0 * r.facade.faces + 180.0 - b)
+        if std.f64.abs(apart(r.facade.faces, b)) < 85.0 && covers(r.facade, image) {
+            let extra = 2.0 * r.facade.metres * std.f64.cos(radians(apart(r.facade.faces, b)))
+            enter(r, image, 0.7, extra, x, y, mut out)
+        }
+    }
+    out
+}
+
+/// Follows a wave coming from `bearing` outside, by tracing back from the antenna. In a rectangular
+/// room it can only arrive from four directions: its own and the mirror images of it.
+priv fn enter(r: Room, bearing: f64, strength: f64, extra: f64, x0: f64, y0: f64, mut out: Vec<Path>) {
+    let ux = std.f64.sin(radians(bearing))
+    let uy = std.f64.cos(radians(bearing))
+    for side in 0..4 {
+        // Straight along a wall, the mirror image is the same direction and must not count twice.
+        if (side % 2 == 1 && std.f64.abs(ux) < 1.0e-6) || (side >= 2 && std.f64.abs(uy) < 1.0e-6) { continue }
+        let dx = if side % 2 == 0 { ux } else { -ux }
+        let dy = if side < 2 { uy } else { -uy }
+        let arrives = turn(std.f64.atan2(dx, dy) * 180.0 / std.f64.PI)
+        let x = x0
+        let y = y0
+        let length = 0.0
+        let amplitude = strength
+        for bounces in 0..6 {
+            let tx = if dx > 1.0e-9 { (r.wide - x) / dx } else if dx < -1.0e-9 { -x / dx } else { 1.0e9 }
+            let ty = if dy > 1.0e-9 { (r.deep - y) / dy } else if dy < -1.0e-9 { -y / dy } else { 1.0e9 }
+            let sideways = tx < ty
+            let t = std.f64.min(tx, ty)
+            x += t * dx
+            y += t * dy
+            length += t
+            let (loss, mirror) = if sideways {
+                if dx > 0.0 { hit(r.east, y) } else { hit(r.west, y) }
+            } else {
+                if dy > 0.0 { hit(r.north, x) } else { hit(r.south, x) }
+            }
+            if dx * ux + dy * uy > 0.999999 {
+                let a = amplitude * from_db(-loss / 2.0)
+                let phase = -2.0 * std.f64.PI * (length + extra - (x * ux + y * uy)) / WAVELENGTH
+                out.push(Path { bearing: arrives, re: a * std.f64.cos(phase), im: a * std.f64.sin(phase), bounces, echo: extra != 0.0 })
+            }
+            amplitude = amplitude * mirror
+            if amplitude < 0.03 { break }
+            if sideways { dx = -dx } else { dy = -dy }
+        }
+    }
+}
+
+/// What the wall does at this point along it: loss going through, and amplitude bounced back.
+priv fn hit(w: Wall, along: f64) -> (f64, f64) {
+    if along > w.from && along < w.to { (2.0, 0.25) } else { (w.loss, w.mirror) }
+}
+
+/// Power at the moving antenna when its nose is at `pointing`, with the paths adding or cancelling.
+pub fn hear(paths: Vec<Path>, pointing: f64) -> f64 {
+    let re = 0.0
+    let im = 0.0
+    for p in paths {
+        let g = std.f64.sqrt(yagi(apart(pointing, p.bearing)))
+        re += g * p.re
+        im += g * p.im
+    }
+    re * re + im * im
+}
+
+/// The total power arriving, without any antenna.
+pub fn arriving(paths: Vec<Path>) -> f64 {
+    let sum = 0.0
+    for p in paths { sum += p.re * p.re + p.im * p.im }
+    sum
+}
+
+/// For every plane bearing (row) and antenna bearing (column), the typical gain over the fixed
+/// antenna in dB. The brain never sees this map: it is what there is to discover.
+pub fn Room.map(r: Room) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..RING {
+        let powers: Vec<f64> = Vec.filled(RING, 0.0)
+        let fixed = 0.0
+        for k in 0..5 {
+            let paths = r.paths(STEP * i.to_f64() + k.to_f64() - 2.0, r.x, r.y)
+            let all = arriving(paths)
+            fixed += all * from_db(FIXED_DBI) * (1.0 + CLUTTER)
+            for j in 0..RING {
+                for p in paths { powers[j] += yagi(apart(STEP * j.to_f64(), p.bearing)) * (p.re * p.re + p.im * p.im) }
+                powers[j] += all * CLUTTER
+            }
+        }
+        for j in 0..RING { out.push(to_db(powers[j] / fixed)) }
+    }
+    out
+}

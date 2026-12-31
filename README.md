@@ -53,3 +53,7 @@ back near its old level about 11 rounds after the swap with no hidden layer, and
 
 `brain.blood` is the network and its learning rule, `world.blood` the creature and its food,
 `web.blood` what the page calls, `main.blood` the command line, and `viewer/index.html` the page.
+
+## Also here
+
+[`antenna/`](antenna/README.md): a 200-neuron brain that learns where to point an antenna to hear passing planes.

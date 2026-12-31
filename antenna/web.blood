@@ -1,0 +1,107 @@
+/// What the browser page calls. A device lives behind a handle; 0 is never a valid one.
+namespace tracker
+
+/// Where each part starts in the numbers `tracker_read` writes. `viewer/index.html` uses the same.
+pub const AT_WALLS: u64 = 24
+pub const AT_PLANES: u64 = 44
+pub const MOST_PLANES: u64 = 24
+pub const AT_PATHS: u64 = 116
+pub const MOST_PATHS: u64 = 16
+pub const AT_SPIKES: u64 = 180
+pub const AT_BELIEF: u64 = 380
+pub const AT_KNOWN: u64 = 452
+pub const AT_ROUNDS: u64 = 524
+
+@export("tracker_new")
+pub fn web_new(room: u32, seed: u32, traffic: f64) -> u64 {
+    std.hot.box_new<Sim>(Sim.new(room.to_u64(), seed.to_u64(), true, .Signal, traffic, Tuning {}))
+}
+
+@export("tracker_free")
+pub fn web_free(handle: u64) {
+    let _ = std.hot.try_box_drop<Sim>(handle)
+}
+
+/// Runs this many looks, however long each takes.
+@export("tracker_run")
+pub fn web_run(handle: u64, looks: u32) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s =>
+        for _ in 0..looks { let _ = s.look() }
+    }
+}
+
+@export("tracker_move")
+pub fn web_move(handle: u64, room: u32, mounted: f64) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s => s.move_to(room.to_u64(), mounted) }
+}
+
+@export("tracker_traffic")
+pub fn web_traffic(handle: u64, planes_an_hour: f64) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s => s.traffic = planes_an_hour }
+}
+
+/// Writes the map of what there is to discover: `RING` rows of `RING` columns, in dB.
+@export("tracker_map")
+pub fn web_map(handle: u64, mut out: [f64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Sim>(handle) else { return 0 }
+    let n = if out.len() < s.map.len() { 0 } else { s.map.len() }
+    for i in 0..n { out[i] = s.map[i] }
+    std.hot.box_put<Sim>(handle, move s)
+    n.to_u32()
+}
+
+/// Writes the device's whole state. Returns how many numbers it wrote, or 0 when the handle is
+/// unknown or `out` is too small.
+@export("tracker_read")
+pub fn web_read(handle: u64, mut out: [f64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Sim>(handle) else { return 0 }
+    let wrote = s.write(mut out)
+    std.hot.box_put<Sim>(handle, move s)
+    wrote.to_u32()
+}
+
+pub fn Sim.write(s: Sim, mut out: [f64]) -> u64 {
+    if out.len() < AT_ROUNDS + 3 * s.rounds.len() { return 0 }
+    let planes = std.num.min(s.planes.len(), MOST_PLANES)
+    let paths = s.room.paths(s.bearing, s.room.x, s.room.y)
+    let ways = std.num.min(paths.len(), MOST_PATHS)
+    let head: [f64; 24] = [
+        s.time, s.looks.to_f64(), s.pointing, s.bearing, s.metres, s.score,
+        s.calculated, s.best, s.dopamine, s.brain.expected, s.brain.restless, s.mounted,
+        s.target.to_f64(), planes.to_f64(), ways.to_f64(), s.rounds.len().to_f64(),
+        s.room.wide, s.room.deep, s.room.x, s.room.y,
+        s.room.facade.from, s.room.facade.to, s.room.facade.metres, 0.0,
+    ]
+    for i in 0..24 { out[i] = head[i] }
+    let walls: [Wall; 4] = [s.room.north, s.room.east, s.room.south, s.room.west]
+    for i in 0..4 {
+        out[AT_WALLS + 5 * i] = walls[i].from
+        out[AT_WALLS + 5 * i + 1] = walls[i].to
+        out[AT_WALLS + 5 * i + 2] = walls[i].loss
+        out[AT_WALLS + 5 * i + 3] = walls[i].mirror
+        out[AT_WALLS + 5 * i + 4] = 0.0
+    }
+    for i in 0..planes {
+        out[AT_PLANES + 3 * i] = s.planes[i].x
+        out[AT_PLANES + 3 * i + 1] = s.planes[i].y
+        out[AT_PLANES + 3 * i + 2] = s.planes[i].id.to_f64()
+    }
+    for i in 0..ways {
+        out[AT_PATHS + 4 * i] = paths[i].bearing
+        out[AT_PATHS + 4 * i + 1] = paths[i].re * paths[i].re + paths[i].im * paths[i].im
+        out[AT_PATHS + 4 * i + 2] = paths[i].bounces.to_f64()
+        out[AT_PATHS + 4 * i + 3] = if paths[i].echo { 1.0 } else { 0.0 }
+    }
+    for k in 0..NEURONS { out[AT_SPIKES + k] = s.brain.spikes[k].to_f64() }
+    for i in 0..RING {
+        out[AT_BELIEF + i] = turn(s.brain.belief(i) + s.mounted)
+        out[AT_KNOWN + i] = s.brain.known[i]
+    }
+    for r in 0..s.rounds.len() {
+        let n = std.f64.max(s.rounds[r].looks, 1.0)
+        out[AT_ROUNDS + 3 * r] = s.rounds[r].brain / n
+        out[AT_ROUNDS + 3 * r + 1] = s.rounds[r].calculated / n
+        out[AT_ROUNDS + 3 * r + 2] = s.rounds[r].best / n
+    }
+    AT_ROUNDS + 3 * s.rounds.len()
+}

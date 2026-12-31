@@ -1,0 +1,239 @@
+/// The sky and the device: planes fly past, the processor picks one, the brain points the antenna
+/// at it, and the difference between the two antennas becomes dopamine.
+namespace tracker
+
+/// How far away planes come into range, in metres.
+pub const RANGE: f64 = 60_000.0
+/// Seconds of listening before the brain is told how it did, and messages a plane sends a second.
+pub const LISTEN: f64 = 2.5
+pub const MESSAGES: f64 = 5.0
+/// How fast the motor turns, in degrees a second.
+pub const SLEW: f64 = 90.0
+/// Seconds in one point of the score chart.
+pub const ROUND: f64 = 1800.0
+
+@derive(Copy, Eq)
+pub enum Teacher {
+    /// How much better the moving antenna heard than expected.
+    Signal
+    /// The same with a random sign: nothing useful can be learned.
+    Scrambled
+}
+
+@derive(Copy)
+pub struct Plane {
+    pub x: f64
+    pub y: f64
+    pub vx: f64
+    pub vy: f64
+    /// Transmitted power in dBm.
+    pub dbm: f64
+    pub id: u64
+}
+
+/// Totals over some time. Scores are in dB above the fixed antenna.
+@derive(Copy)
+pub struct Tally {
+    pub looks: f64 = 0.0
+    pub brain: f64 = 0.0
+    pub calculated: f64 = 0.0
+    pub best: f64 = 0.0
+    /// The same for looks where the calculated direction is typically 3 dB or more below the best.
+    pub hard: f64 = 0.0
+    pub hard_brain: f64 = 0.0
+    pub hard_calculated: f64 = 0.0
+    pub turned: f64 = 0.0
+}
+
+pub struct Sim {
+    pub brain: Brain
+    pub rng: std.rand.Rng
+    pub sky: std.rand.Rng
+    pub room: Room
+    pub map: Vec<f64>
+    /// The device's own zero is this many degrees clockwise from north, and nobody tells the brain.
+    pub mounted: f64
+    pub learning: bool
+    pub teacher: Teacher
+    /// Planes entering range each hour.
+    pub traffic: f64
+    pub planes: Vec<Plane>
+    pub next_plane: f64
+    pub next_id: u64
+    pub target: u64
+    pub time: f64
+    pub looks: u64
+    /// Where the antenna really points, and the plane's true bearing, both from north.
+    pub pointing: f64
+    pub bearing: f64
+    pub metres: f64
+    pub score: f64
+    pub calculated: f64
+    pub best: f64
+    pub dopamine: f64
+    pub now: Tally
+    pub rounds: Vec<Tally>
+}
+
+pub fn Sim.new(room: u64, seed: u64, learning: bool, teacher: Teacher, traffic: f64, move tuning: Tuning) -> Sim {
+    let rng = std.rand.seeded(seed)
+    let brain = Brain.new(move tuning, mut rng)
+    let place = Room.preset(room)
+    let map = place.map()
+    let s = Sim {
+        brain, rng, learning, teacher, traffic, map
+        room: place
+        sky: std.rand.seeded(seed + 1_000_003)
+        mounted: 140.0
+        planes: [], next_plane: 0.0, next_id: 1, target: 0
+        time: 0.0, looks: 0, pointing: 140.0, bearing: 0.0, metres: 0.0
+        score: 0.0, calculated: 0.0, best: 0.0, dopamine: 0.0
+        now: Tally {}, rounds: []
+    }
+    // Start with a sky that is already busy.
+    s.fly(1500.0)
+    s.time = 0.0
+    s.next_plane -= 1500.0
+    s
+}
+
+/// Moves the shelf to another room, turned another way. The brain isn't told.
+pub fn Sim.move_to(mut s: Sim, room: u64, mounted: f64) {
+    s.room = Room.preset(room)
+    s.map = s.room.map()
+    s.mounted = mounted
+}
+
+/// Lets planes fly for a while: some leave, others arrive.
+priv fn Sim.fly(mut s: Sim, seconds: f64) {
+    s.time += seconds
+    let stay: Vec<Plane> = []
+    for p in s.planes {
+        let q = p
+        q.x += q.vx * seconds
+        q.y += q.vy * seconds
+        if std.f64.hypot(q.x, q.y) < RANGE { stay.push(q) }
+    }
+    s.planes = stay
+    while s.next_plane < s.time {
+        let from = s.sky.range_f64(0.0, 360.0)
+        // A straight line that misses the shelf by up to 40 km.
+        let miss = std.f64.asin(s.sky.range_f64(-0.67, 0.67))
+        let speed = s.sky.range_f64(110.0, 250.0)
+        let way = radians(from) + std.f64.PI + miss
+        let late = s.time - s.next_plane
+        let p = Plane {
+            x: 0.999 * RANGE * std.f64.sin(radians(from)), y: 0.999 * RANGE * std.f64.cos(radians(from))
+            vx: speed * std.f64.sin(way), vy: speed * std.f64.cos(way)
+            dbm: s.sky.range_f64(51.0, 57.0), id: s.next_id
+        }
+        p.x += p.vx * late
+        p.y += p.vy * late
+        s.next_id += 1
+        if std.f64.hypot(p.x, p.y) < RANGE { s.planes.push(p) }
+        s.next_plane += -std.f64.ln(1.0 - s.sky.unit()) * 3600.0 / s.traffic
+    }
+}
+
+/// The processor's job: keep to one plane until another is clearly nearer.
+priv fn Sim.pick(mut s: Sim) -> Option<Plane> {
+    let best: Option<Plane> = .None
+    let least = 1.0e12
+    for p in s.planes {
+        let d = std.f64.hypot(p.x, p.y) * (if p.id == s.target { 0.7 } else { 1.0 })
+        if d < least {
+            least = d
+            best = .Some(p)
+        }
+    }
+    best
+}
+
+/// One look: pick a plane, think, turn, listen, learn. Returns false if the sky was empty.
+pub fn Sim.look(mut s: Sim) -> bool {
+    let .Some(p) = s.pick() else {
+        s.fly(5.0)
+        s.close_round()
+        return false
+    }
+    s.target = p.id
+    s.bearing = turn(std.f64.atan2(p.x, p.y) * 180.0 / std.f64.PI)
+    s.metres = std.f64.hypot(p.x, p.y)
+    s.brain.begin(s.bearing, mut s.rng)
+    for _ in 0..THOUGHT { s.brain.think(mut s.rng) }
+    s.brain.decide()
+    let old = s.pointing
+    s.pointing = turn(s.brain.heading + s.mounted)
+    let turned = std.f64.abs(apart(old, s.pointing))
+    let turning = turned / SLEW
+    s.now.turned += turned
+    s.listen(p, THOUGHT.to_f64() * DT + turning)
+    let waited = turning + LISTEN
+    let sign = if s.teacher == .Scrambled && s.rng.unit() < 0.5 { -1.0 } else { 1.0 }
+    s.dopamine = std.f64.clamp(s.score - s.brain.expected, -8.0, 8.0) * sign
+    if s.learning { s.brain.reinforce(s.dopamine, waited) }
+    s.looks += 1
+    s.fly(THOUGHT.to_f64() * DT + waited)
+    s.close_round()
+    true
+}
+
+/// Compares what the two antennas hear over a few messages. The same messages also show what the
+/// calculated direction and the best direction would have heard, which the brain never learns.
+priv fn Sim.listen(mut s: Sim, p: Plane, after: f64) {
+    let row = (turn(s.bearing + STEP / 2.0) / STEP).to_u64() % RING
+    let top: u64 = 0
+    for j in 0..RING {
+        if s.map[row * RING + j] > s.map[row * RING + top] { top = j }
+    }
+    let best_way = STEP * top.to_f64()
+    let sums: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let n = (LISTEN * MESSAGES).to_u64()
+    for m in 0..n {
+        let t = after + m.to_f64() / MESSAGES
+        let x = p.x + p.vx * t
+        let y = p.y + p.vy * t
+        let bearing = turn(std.f64.atan2(x, y) * 180.0 / std.f64.PI)
+        let paths = s.room.paths(bearing, s.room.x, s.room.y)
+        let beside = s.room.paths(bearing, s.room.x + 0.4, s.room.y + 0.1)
+        let mess = CLUTTER * arriving(paths)
+        // Free-space loss, and the plane's own antenna as it banks.
+        let sent = p.dbm - 33.2 - 20.0 * std.f64.log10(std.f64.hypot(x, y)) + 2.0 * s.rng.normal()
+        let level = from_db(sent)
+        let ways: [f64; 3] = [s.pointing, bearing, best_way]
+        for k in 0..3 {
+            sums[k] += level * (hear(paths, ways[k]) - mess * std.f64.ln(1.0 - s.rng.unit()))
+        }
+        let re = 0.0
+        let im = 0.0
+        for q in beside {
+            re += q.re
+            im += q.im
+        }
+        sums[3] += level * from_db(FIXED_DBI) * (re * re + im * im - mess * std.f64.ln(1.0 - s.rng.unit()))
+    }
+    s.score = to_db(sums[0] / sums[3])
+    s.calculated = to_db(sums[1] / sums[3])
+    s.best = to_db(sums[2] / sums[3])
+    s.now.looks += 1.0
+    s.now.brain += s.score
+    s.now.calculated += s.calculated
+    s.now.best += s.best
+    if s.map[row * RING + top] - s.map[row * RING + row] >= 3.0 {
+        s.now.hard += 1.0
+        s.now.hard_brain += s.score
+        s.now.hard_calculated += s.calculated
+    }
+}
+
+priv fn Sim.close_round(mut s: Sim) {
+    while s.time >= ROUND * (s.rounds.len() + 1).to_f64() {
+        s.rounds.push(s.now)
+        s.now = Tally {}
+    }
+}
+
+/// Runs until this many seconds of simulated time have passed since the start.
+pub fn Sim.run_until(mut s: Sim, seconds: f64) {
+    while s.time < seconds { let _ = s.look() }
+}
