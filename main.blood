@@ -1,0 +1,41 @@
+/// Runs creatures without a display and prints how much food they find in each round.
+///
+///     spike KIND [CREATURES] [ROUNDS]
+namespace spike
+
+const KINDS: str = "kinds: untrained, learner, food-only, scrambled, wired, swapped\n"
+
+/// Food found per round, averaged over creatures that differ only in their seed.
+pub fn average(kind: str, creatures: u64, rounds: u64) -> Vec<f64> {
+    let total: Vec<f64> = Vec.filled(rounds, 0.0)
+    let learning = kind != "untrained" && kind != "wired"
+    let teacher: Teacher = match kind {
+        "food-only" => .FoodOnly
+        "scrambled" => .Scrambled
+        _ => .SmellAndFood
+    }
+    for c in 0..creatures {
+        let s = Sim.new(100 + c, learning, teacher, Tuning {})
+        if kind == "wired" { s.brain.wire_by_hand() }
+        for r in 0..rounds {
+            if kind == "swapped" && r == rounds / 2 { s.swapped = true }
+            s.run(ROUND)
+            total[r] += s.rounds[r].to_f64() / creatures.to_f64()
+        }
+    }
+    total
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out("usage: spike KIND [CREATURES] [ROUNDS]\n$KINDS")?
+        return
+    }
+    let creatures = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 8 }
+    let rounds = if args.len() > 2 { std.num.parse_u64(args[2])? } else { 20 }
+    let out = args[0].clone()
+    for x in average(args[0], creatures, rounds) { out.push(" ${std.f64.round(x * 10.0) / 10.0}") }
+    out.push("\n")
+    std.sys.Stdio.write_out(out)?
+}

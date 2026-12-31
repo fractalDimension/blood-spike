@@ -1,0 +1,189 @@
+/// The spiking network: leaky integrate-and-fire neurons joined by synapses that learn
+/// from reward-modulated spike-timing-dependent plasticity (R-STDP).
+///
+/// Neuron order: left smell, right smell, left motor, right motor.
+namespace spike
+
+pub const SENSE: u64 = 10
+pub const MOTOR: u64 = 5
+pub const PRE: u64 = 20
+pub const POST: u64 = 10
+pub const NEURONS: u64 = 30
+
+/// Every step is one millisecond of the creature's life.
+pub const DT: f64 = 0.001
+
+/// The numbers that shape the network. Times are in seconds.
+pub struct Tuning {
+    pub tau_membrane: f64 = 0.020
+    pub tau_synapse: f64 = 0.010
+    pub tau_stdp: f64 = 0.020
+    pub tau_eligibility: f64 = 0.5
+    pub tau_motor: f64 = 0.150
+    pub noise: f64 = 0.06
+    /// Input to a smell neuron, from no drive to full drive.
+    pub sense_low: f64 = 0.75
+    pub sense_high: f64 = 1.45
+    /// Background input that keeps the motor neurons near their threshold.
+    pub motor_bias: f64 = 0.62
+    pub gain: f64 = 0.16
+    /// How strongly each motor side quiets the other.
+    pub inhibition: f64 = 0.20
+    /// How much a synapse is marked down when it fires just after its target.
+    pub depression: f64 = 0.4
+    pub rate: f64 = 0.03
+    /// Slow restlessness in each motor side. It makes the creature try turns it wasn't told to.
+    pub babble: f64 = 0.15
+    pub tau_babble: f64 = 0.4
+    /// How quickly dopamine gets used to good news.
+    pub tau_expect: f64 = 0.7
+}
+
+pub struct Brain {
+    pub t: Tuning
+    pub v: Vec<f64>
+    pub rest: Vec<u64>
+    pub fired: Vec<bool>
+    /// How many times each neuron has fired since the viewer last looked.
+    pub count: Vec<u64>
+    pub syn: Vec<f64>
+    pub trace: Vec<f64>
+    /// Synapse from sensor `i` to motor `j` is at `i * POST + j`, always within 0 to 1.
+    pub w: Vec<f64>
+    pub elig: Vec<f64>
+    pub urge_left: f64
+    pub urge_right: f64
+    pub motor_left: f64
+    pub motor_right: f64
+}
+
+pub fn Brain.new(move t: Tuning, mut rng: std.rand.Rng) -> Brain {
+    let w: Vec<f64> = []
+    for _ in 0..PRE * POST { w.push(rng.range_f64(0.42, 0.58)) }
+    let v: Vec<f64> = []
+    for _ in 0..NEURONS { v.push(rng.unit() * 0.8) }
+    Brain {
+        t, v, w
+        rest: Vec.filled(NEURONS, 0)
+        fired: Vec.filled(NEURONS, false)
+        count: Vec.filled(NEURONS, 0)
+        syn: Vec.filled(NEURONS, 0.0)
+        trace: Vec.filled(NEURONS, 0.0)
+        elig: Vec.filled(PRE * POST, 0.0)
+        urge_left: 0.0
+        urge_right: 0.0
+        motor_left: 0.0
+        motor_right: 0.0
+    }
+}
+
+/// Advances one neuron and says whether it fired.
+priv fn integrate(mut b: Brain, k: u64, input: f64, mut rng: std.rand.Rng) {
+    b.fired[k] = false
+    if b.rest[k] > 0 {
+        b.rest[k] -= 1
+        return
+    }
+    b.v[k] += (input - b.v[k]) * DT / b.t.tau_membrane + b.t.noise * rng.normal()
+    if b.v[k] < 0.0 { b.v[k] = 0.0 }
+    if b.v[k] >= 1.0 {
+        b.v[k] = 0.0
+        b.rest[k] = 3
+        b.fired[k] = true
+        b.count[k] += 1
+    }
+}
+
+/// One millisecond. `left` and `right` are the smell drives, from 0 to 1.
+pub fn Brain.step(mut b: Brain, left: f64, right: f64, mut rng: std.rand.Rng) {
+    let span = b.t.sense_high - b.t.sense_low
+    for i in 0..PRE {
+        let drive = if i < SENSE { left } else { right }
+        let input = b.t.sense_low + span * drive
+        integrate(mut b, i, input, mut rng)
+    }
+    let pool_left = 0.0
+    let pool_right = 0.0
+    for j in 0..MOTOR {
+        pool_left += b.syn[PRE + j]
+        pool_right += b.syn[PRE + MOTOR + j]
+    }
+    let drift = DT / b.t.tau_babble
+    let kick = b.t.babble * std.f64.sqrt(2.0 * drift)
+    b.urge_left += kick * rng.normal() - b.urge_left * drift
+    b.urge_right += kick * rng.normal() - b.urge_right * drift
+    for j in 0..POST {
+        let input = b.t.motor_bias + (if j < MOTOR { b.urge_left } else { b.urge_right })
+        for i in 0..PRE { input += b.t.gain * b.w[i * POST + j] * b.syn[i] }
+        input -= b.t.inhibition * (if j < MOTOR { pool_right } else { pool_left })
+        integrate(mut b, PRE + j, input, mut rng)
+    }
+
+    // Spikes mark the synapses they pass through. The marks fade within about half a second.
+    let fade = 1.0 - DT / b.t.tau_eligibility
+    for i in 0..PRE {
+        for j in 0..POST {
+            let s = i * POST + j
+            let e = b.elig[s] * fade
+            if b.fired[PRE + j] { e += b.trace[i] }
+            if b.fired[i] { e -= b.t.depression * b.trace[PRE + j] }
+            b.elig[s] = e
+        }
+    }
+
+    let keep_syn = 1.0 - DT / b.t.tau_synapse
+    let keep_trace = 1.0 - DT / b.t.tau_stdp
+    let fired_left = 0.0
+    let fired_right = 0.0
+    for k in 0..NEURONS {
+        b.syn[k] = b.syn[k] * keep_syn
+        b.trace[k] = b.trace[k] * keep_trace
+        if b.fired[k] {
+            b.syn[k] += 1.0
+            b.trace[k] += 1.0
+            if k >= PRE + MOTOR { fired_right += 1.0f64 }
+            else if k >= PRE { fired_left += 1.0f64 }
+        }
+    }
+    // Motor rates in spikes per second per neuron.
+    let keep = DT / b.t.tau_motor
+    b.motor_left += (fired_left / (DT * 5.0) - b.motor_left) * keep
+    b.motor_right += (fired_right / (DT * 5.0) - b.motor_right) * keep
+}
+
+/// Turns the marks into lasting change: dopamine above normal strengthens marked synapses and
+/// dopamine below normal weakens them. A neuron's synapses compete for a fixed supply, so one
+/// can only grow at the expense of the others.
+pub fn Brain.reinforce(mut b: Brain, dopamine: f64) {
+    let step = b.t.rate * dopamine * DT
+    for i in 0..PRE {
+        let mean = 0.0
+        for j in 0..POST { mean += b.elig[i * POST + j] }
+        mean = mean / POST.to_f64()
+        for j in 0..POST {
+            let s = i * POST + j
+            b.w[s] = std.f64.clamp(b.w[s] + step * (b.elig[s] - mean), 0.0, 1.0)
+        }
+    }
+}
+
+/// The average weight from one smell side to one motor side.
+pub fn Brain.pathway(b: Brain, sense_right: bool, motor_right: bool) -> f64 {
+    let from: u64 = if sense_right { SENSE } else { 0 }
+    let to: u64 = if motor_right { MOTOR } else { 0 }
+    let sum = 0.0
+    for i in 0..SENSE {
+        for j in 0..MOTOR { sum += b.w[(from + i) * POST + to + j] }
+    }
+    sum / 50.0
+}
+
+/// Sets the answer by hand: each smell side drives only the opposite motor side. It shows the
+/// best this body can do, so there is something to measure learning against.
+pub fn Brain.wire_by_hand(mut b: Brain) {
+    for i in 0..PRE {
+        for j in 0..POST {
+            b.w[i * POST + j] = if (i < SENSE) == (j < MOTOR) { 0.0 } else { 1.0 }
+        }
+    }
+}

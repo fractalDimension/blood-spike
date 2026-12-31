@@ -1,0 +1,69 @@
+/// What the browser page calls. A creature lives behind a handle; 0 is never a valid one.
+namespace spike
+
+/// Where each part starts in the numbers `spike_read` writes. `viewer/index.html` uses the same.
+pub const AT_FOOD: u64 = 16
+pub const AT_COUNT: u64 = 22
+pub const AT_VOLTAGE: u64 = 52
+pub const AT_WEIGHT: u64 = 82
+pub const AT_ROUNDS: u64 = 282
+
+@export("spike_new")
+pub fn web_new(seed: u32, learning: bool) -> u64 {
+    std.hot.box_new<Sim>(Sim.new(seed.to_u64(), learning, .SmellAndFood, Tuning {}))
+}
+
+@export("spike_free")
+pub fn web_free(handle: u64) {
+    let _ = std.hot.try_box_drop<Sim>(handle)
+}
+
+@export("spike_run")
+pub fn web_run(handle: u64, milliseconds: u32) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s => s.run(milliseconds.to_u64()) }
+}
+
+@export("spike_set")
+pub fn web_set(handle: u64, learning: bool, swapped: bool) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s =>
+        s.learning = learning
+        s.swapped = swapped
+    }
+}
+
+/// Writes the creature's whole state and restarts its spike counts. Returns how many numbers it
+/// wrote, or 0 when the handle is unknown or `out` is too small.
+@export("spike_read")
+pub fn web_read(handle: u64, mut out: [f64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Sim>(handle) else { return 0 }
+    let wrote = Sim.write(mut s, mut out)
+    std.hot.box_put<Sim>(handle, move s)
+    wrote.to_u32()
+}
+
+pub fn Sim.write(mut s: Sim, mut out: [f64]) -> u64 {
+    // Only the latest rounds that fit are written; the count of all rounds is in the header.
+    if out.len() <= AT_ROUNDS { return 0 }
+    let head: [f64; 16] = [
+        s.x, s.y, s.heading, s.smell_left, s.smell_right, s.dopamine,
+        s.brain.motor_left, s.brain.motor_right, s.time.to_f64(), s.eaten.to_f64(),
+        s.brain.pathway(false, false), s.brain.pathway(false, true),
+        s.brain.pathway(true, false), s.brain.pathway(true, true),
+        s.rounds.len().to_f64(), s.smell,
+    ]
+    for i in 0..16 { out[i] = head[i] }
+    for i in 0..PELLETS {
+        out[AT_FOOD + 2 * i] = s.food_x[i]
+        out[AT_FOOD + 2 * i + 1] = s.food_y[i]
+    }
+    for k in 0..NEURONS {
+        out[AT_COUNT + k] = s.brain.count[k].to_f64()
+        out[AT_VOLTAGE + k] = s.brain.v[k]
+        s.brain.count[k] = 0
+    }
+    for i in 0..PRE * POST { out[AT_WEIGHT + i] = s.brain.w[i] }
+    let room = out.len() - AT_ROUNDS
+    let from = if s.rounds.len() > room { s.rounds.len() - room } else { 0 }
+    for r in from..s.rounds.len() { out[AT_ROUNDS + r - from] = s.rounds[r].to_f64() }
+    AT_ROUNDS + s.rounds.len() - from
+}

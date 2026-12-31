@@ -1,0 +1,150 @@
+/// The world: a walled square with food pellets that give off a smell, and one creature.
+namespace spike
+
+pub const SIZE: f64 = 100.0
+pub const PELLETS: u64 = 3
+pub const REACH: f64 = 3.0
+pub const SMELL_RANGE: f64 = 25.0
+/// Milliseconds in one round of the score chart.
+pub const ROUND: u64 = 60_000
+
+/// What makes dopamine rise and fall.
+@derive(Copy, Eq)
+pub enum Teacher {
+    /// Smell getting stronger than expected, plus a burst on eating.
+    SmellAndFood
+    /// Only the burst on eating.
+    FoodOnly
+    /// The same signal with a random sign, as a control: nothing useful can be learned.
+    Scrambled
+}
+
+pub struct Sim {
+    pub brain: Brain
+    pub rng: std.rand.Rng
+    pub food_rng: std.rand.Rng
+    pub learning: bool
+    pub swapped: bool
+    pub teacher: Teacher
+    pub x: f64
+    pub y: f64
+    pub heading: f64
+    pub food_x: Vec<f64>
+    pub food_y: Vec<f64>
+    pub smell_left: f64
+    pub smell_right: f64
+    pub smell: f64
+    pub expected: f64
+    pub dopamine: f64
+    pub burst: f64
+    pub sign: f64
+    pub time: u64
+    pub eaten: u64
+    pub rounds: Vec<u64>
+}
+
+pub fn Sim.new(seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning) -> Sim {
+    let rng = std.rand.seeded(seed)
+    let food_rng = std.rand.seeded(seed + 1_000_003)
+    let food_x: Vec<f64> = []
+    let food_y: Vec<f64> = []
+    for _ in 0..PELLETS {
+        food_x.push(food_rng.range_f64(8.0, SIZE - 8.0))
+        food_y.push(food_rng.range_f64(8.0, SIZE - 8.0))
+    }
+    let brain = Brain.new(move tuning, mut rng)
+    let s = Sim {
+        brain, rng, food_rng, learning, teacher, food_x, food_y
+        swapped: false
+        x: SIZE / 2.0, y: SIZE / 2.0, heading: 0.7
+        smell_left: 0.5, smell_right: 0.5, smell: 0.0
+        expected: 0.0, dopamine: 0.0, burst: 0.0, sign: 1.0
+        time: 0, eaten: 0, rounds: [0]
+    }
+    s.smell = smell_at(s, s.x, s.y)
+    s
+}
+
+priv fn smell_at(s: Sim, x: f64, y: f64) -> f64 {
+    let sum = 0.0
+    for i in 0..PELLETS {
+        sum += std.f64.exp(-std.f64.hypot(s.food_x[i] - x, s.food_y[i] - y) / SMELL_RANGE)
+    }
+    sum
+}
+
+/// Bounces a heading off a wall and keeps the creature inside.
+priv fn stay_inside(mut s: Sim) {
+    let lo = 2.0
+    let hi = SIZE - 2.0
+    if s.x < lo || s.x > hi {
+        s.x = std.f64.clamp(s.x, lo, hi)
+        s.heading = std.f64.PI - s.heading
+    }
+    if s.y < lo || s.y > hi {
+        s.y = std.f64.clamp(s.y, lo, hi)
+        s.heading = -s.heading
+    }
+}
+
+/// One millisecond of life: smell, think, move, eat, learn.
+pub fn Sim.step(mut s: Sim) {
+    // Antennae sit 50 degrees either side of the nose. Each side reports how strong its smell is
+    // compared with the other, as crossed inhibition does in real olfactory systems.
+    let lx = s.x + 4.0 * std.f64.cos(s.heading + 0.87)
+    let ly = s.y + 4.0 * std.f64.sin(s.heading + 0.87)
+    let rx = s.x + 4.0 * std.f64.cos(s.heading - 0.87)
+    let ry = s.y + 4.0 * std.f64.sin(s.heading - 0.87)
+    let contrast = std.f64.ln(smell_at(s, lx, ly) / smell_at(s, rx, ry))
+    let lean = 0.5 * std.f64.tanh(8.0 * contrast)
+    if s.swapped { lean = -lean }
+    s.smell_left = 0.5 + lean
+    s.smell_right = 0.5 - lean
+
+    s.brain.step(s.smell_left, s.smell_right, mut s.rng)
+
+    // Two wheels: the faster right wheel turns the creature left, and the other way round.
+    let left = s.brain.motor_left
+    let right = s.brain.motor_right
+    let speed = 5.0 + 0.25 * (left + right)
+    s.heading += std.f64.clamp(0.16 * (right - left), -4.0, 4.0) * DT
+    s.x += speed * std.f64.cos(s.heading) * DT
+    s.y += speed * std.f64.sin(s.heading) * DT
+    stay_inside(mut s)
+
+    let ate = false
+    for i in 0..PELLETS {
+        if std.f64.hypot(s.food_x[i] - s.x, s.food_y[i] - s.y) < REACH {
+            s.food_x[i] = s.food_rng.range_f64(8.0, SIZE - 8.0)
+            s.food_y[i] = s.food_rng.range_f64(8.0, SIZE - 8.0)
+            s.eaten += 1
+            s.rounds[s.rounds.len() - 1] += 1
+            ate = true
+        }
+    }
+
+    // Dopamine is surprise: how much faster the smell is growing than it has been lately.
+    let now = smell_at(s, s.x, s.y)
+    let growth = if ate { s.expected } else {
+        std.f64.clamp(std.f64.ln(now / s.smell) / DT * SMELL_RANGE / speed, -1.5, 1.5)
+    }
+    s.smell = now
+    let surprise = growth - s.expected
+    s.expected += surprise * DT / s.brain.t.tau_expect
+    if ate { s.burst = 1.0 }
+    s.burst = s.burst * (1.0 - DT / 0.3)
+    if s.time % 1000 == 0 { s.sign = if s.rng.unit() < 0.5 { -1.0 } else { 1.0 } }
+    s.dopamine = match s.teacher {
+        .SmellAndFood => surprise + s.burst
+        .FoodOnly => s.burst
+        .Scrambled => (surprise + s.burst) * s.sign
+    }
+    if s.learning { s.brain.reinforce(s.dopamine) }
+
+    s.time += 1
+    if s.time % ROUND == 0 { s.rounds.push(0) }
+}
+
+pub fn Sim.run(mut s: Sim, steps: u64) {
+    for _ in 0..steps { s.step() }
+}

@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Spiking food seeker</title>
+<meta name="claude:search" content="A live simulation of a small creature whose 30 spiking neurons learn to steer it toward food. Watch the creature, its network and its score improve beside a twin that never learns, change the speed, or swap its antennae and see it relearn. A dark green neural network and artificial life demo, like a Braitenberg vehicle.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Gabarito:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b2421;--panel:#10312d;--line:#2a5049;--ink:#f1f5ea;--soft:#a9c0b8;--left:#ee7156;--right:#4fa3e0;--food:#e3d04a;--twin:#8f9d98}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Figtree,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:clamp(20px,3vw,36px) max(16px,3vw) 48px}
+h1{font:700 clamp(32px,4.6vw,48px)/1.05 Gabarito,system-ui,sans-serif;margin:0 0 8px}
+h2{font:700 20px/1.2 Gabarito,system-ui,sans-serif;margin:0}
+p{margin:0;max-width:68ch}.soft{color:var(--soft)}
+.bar{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0;align-items:center}
+button{font:600 16px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 16px;cursor:pointer}
+button:hover{border-color:var(--soft)}button:focus-visible{outline:3px solid var(--food);outline-offset:2px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.speeds{display:flex}.speeds button{border-radius:0;margin-left:-1px;padding:0 13px}
+.speeds button:first-child{border-radius:10px 0 0 10px;margin:0}.speeds button:last-child{border-radius:0 10px 10px 0}
+.top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:16px}
+.low{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:16px;margin-top:16px}
+section{background:var(--panel);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+canvas,svg{display:block;width:100%}.world{aspect-ratio:1;border-radius:10px}
+#net{flex:1;min-height:380px}
+.paths{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;font-size:14px}
+.paths i{display:block;height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:3px}
+.paths i b{display:block;height:100%;border-radius:3px}
+#chart{height:260px;touch-action:pan-y}#chart text{font:13px Figtree,system-ui,sans-serif;fill:var(--soft)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:6px 10px;font-size:14px;display:none;z-index:2}
+.how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:32px}.how p{margin-top:6px}
+details{margin-top:4px}summary{cursor:pointer;min-height:32px;color:var(--soft)}
+.scroll{max-height:240px;overflow:auto}table{border-collapse:collapse;font-size:14px}td,th{padding:4px 18px 4px 0;text-align:left;font-variant-numeric:tabular-nums}
+@media(max-width:820px){.how{grid-template-columns:1fr;gap:18px}}
+@media(max-width:640px){.top,.low{grid-template-columns:minmax(0,1fr)}}
+</style></head><body><main>
+<h1>Spiking food seeker</h1>
+<p class="soft">This creature starts out not knowing how to steer. Its 30 neurons learn, from a dopamine-like signal, to turn toward the smell of food.</p>
+<div class="bar">
+<button id="play">Pause</button>
+<div class="speeds" role="group" aria-label="Speed" id="speeds"></div>
+<button id="learn" aria-pressed="true">Learning on</button>
+<button id="swap" aria-pressed="false">Swap antennae</button>
+<button id="fresh">New creature</button>
+</div>
+<p id="error" role="alert"></p>
+<div class="top">
+<section><div class="head"><h2>The learner</h2><span class="soft" id="stat"></span></div><canvas class="world" id="world" role="img" aria-label="The learning creature moving among food pellets"></canvas></section>
+<section><div class="head"><h2>Its network</h2><span class="soft" id="dope"></span></div><canvas id="net" role="img" aria-label="Smell neurons on the left joined to motor neurons on the right; thicker lines are stronger connections"></canvas><div class="paths" id="paths"></div></section>
+</div>
+<div class="low">
+<section><div class="head"><h2>Food found each minute</h2><span class="soft">in the creature's own time</span></div><svg id="chart" role="img" aria-label="Food found each minute by the learner and by its twin that never learns"></svg>
+<details><summary>Show as a table</summary><div class="scroll"><table><thead><tr><th>Minute</th><th>Learner</th><th>Twin</th></tr></thead><tbody id="rows"></tbody></table></div></details></section>
+<section><div class="head"><h2>Its twin, not learning</h2><span class="soft" id="stat2"></span></div><canvas class="world" id="world2" role="img" aria-label="The twin that never learns"></canvas></section>
+</div>
+<div class="how">
+<div><h2>What it has to discover</h2><p class="soft">Each motor pushes one side, so a stronger right motor turns it left. To reach food on its left, the left smell neurons must drive the right motor. Watch the lines cross.</p></div>
+<div><h2>How it learns</h2><p class="soft">When a smell neuron fires just before a motor neuron, their connection is marked for about half a second. If the smell then grows faster than expected, dopamine rises and marked connections strengthen. If it grows slower, they weaken.</p></div>
+<div><h2>Things to try</h2><p class="soft">Wait until it steers well, then swap its antennae. Everything it learned is now backwards, and it has to unlearn it. Slow down to quarter speed to see single spikes.</p></div>
+</div>
+</main><div id="tip"></div>
+<script>
+{
+const WASM="__SPIKE_WASM__";
+const FOOD=16,COUNT=22,WEIGHT=82,ROUNDS=282,SLOTS=8000,BEST=17;
+const C={left:'#ee7156',right:'#4fa3e0',food:'#e3d04a',ink:'#f1f5ea',soft:'#a9c0b8',line:'#2a5049',twin:'#8f9d98',ground:'#0b2421'};
+const $=i=>document.getElementById(i);
+let e,buf,pair=[],speed=8,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,learning=true,swapped=false,seed=2,owed=0,last=0,marks=[],drawn='';
+
+function look(c){ // copies the creature's state out of the simulation
+  const n=e.spike_read(c.h,buf,SLOTS),a=new Float64Array(e.memory.buffer,buf,n).slice();
+  for(let k=0;k<30;k++)c.spikes[k]+=a[COUNT+k];
+  c.a=a;c.trail.push([a[0],a[1]]);if(c.trail.length>400)c.trail.shift();
+}
+function start(){
+  pair.forEach(c=>e.spike_free(c.h));swapped=false;learning=true;marks=[];drawn='';owed=0;
+  pair=[1,0].map(l=>({h:e.spike_new(seed,l),spikes:new Float64Array(30),glow:new Float64Array(30),trail:[]}));
+  pair.forEach(look);labels();
+}
+function labels(){
+  $('play').textContent=playing?'Pause':'Play';
+  $('learn').textContent=learning?'Learning on':'Learning off';$('learn').setAttribute('aria-pressed',learning);
+  $('swap').textContent=swapped?'Antennae swapped':'Swap antennae';$('swap').setAttribute('aria-pressed',swapped);
+  for(const b of $('speeds').children)b.setAttribute('aria-pressed',+b.dataset.x===speed);
+}
+function apply(){e.spike_set(pair[0].h,learning?1:0,swapped?1:0);e.spike_set(pair[1].h,0,swapped?1:0);labels()}
+function fit(cv){
+  const d=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;
+  if(cv.width!==Math.round(w*d)||cv.height!==Math.round(h*d)){cv.width=Math.round(w*d);cv.height=Math.round(h*d)}
+  const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return[g,w,h];
+}
+function world(cv,c,body){
+  const[g,w]=fit(cv),s=w/100,X=x=>x*s,Y=y=>(100-y)*s,a=c.a; // the world's y axis points up
+  g.fillStyle=C.ground;g.fillRect(0,0,w,w);
+  for(let i=0;i<3;i++){
+    const x=X(a[FOOD+2*i]),y=Y(a[FOOD+2*i+1]),r=30*s,q=g.createRadialGradient(x,y,0,x,y,r);
+    q.addColorStop(0,'rgba(227,208,74,.30)');q.addColorStop(1,'rgba(227,208,74,0)');
+    g.fillStyle=q;g.fillRect(x-r,y-r,2*r,2*r);
+    g.fillStyle=C.food;g.beginPath();g.arc(x,y,1.5*s,0,7);g.fill();
+  }
+  g.strokeStyle=body;g.lineWidth=Math.max(1,.45*s);g.lineCap='round';
+  for(let i=1;i<c.trail.length;i++){
+    g.globalAlpha=.5*i/c.trail.length;g.beginPath();g.moveTo(X(c.trail[i-1][0]),Y(c.trail[i-1][1]));g.lineTo(X(c.trail[i][0]),Y(c.trail[i][1]));g.stroke();
+  }
+  g.globalAlpha=1;g.save();g.translate(X(a[0]),Y(a[1]));g.rotate(-a[2]);g.scale(s,s);
+  for(const m of[1,-1]){ // each antenna wears the colour of the smell neurons it feeds
+    const side=(m>0)!==swapped,x=4*Math.cos(.87),y=-m*4*Math.sin(.87),smell=side?a[3]:a[4];
+    g.strokeStyle=g.fillStyle=side?C.left:C.right;g.lineWidth=.5;
+    g.beginPath();g.moveTo(1,-m*.8);g.quadraticCurveTo(2.4,-m*1,x,y);g.stroke();
+    g.beginPath();g.arc(x,y,.5+.7*smell,0,7);g.fill();
+  }
+  g.fillStyle=body;g.beginPath();g.moveTo(2.6,0);g.bezierCurveTo(2.4,-2.4,-1.6,-2.2,-3.6,0);g.bezierCurveTo(-1.6,2.2,2.4,2.4,2.6,0);g.fill();
+  g.fillStyle=C.ground;for(const m of[1,-1]){g.beginPath();g.arc(1.4,m*.75,.32,0,7);g.fill()}
+  g.restore();
+}
+function network(c,ms){
+  const[g,w,h]=fit($('net')),a=c.a,top=24,x0=26,x1=w-26,H=h-top-24;
+  const at=k=>k<20?[x0,top+H*(k+(k>9?1.5:0)+.5)/21.5]:[x1,top+H*((k-20)*1.7+(k>24?2.6:0)+1.6)/21];
+  for(let k=0;k<30;k++){
+    const hit=c.spikes[k]>0&&ms>0?Math.min(1,.35+c.spikes[k]/ms*18):0;
+    c.glow[k]=Math.max(hit,c.glow[k]*(ms>0?.8:1));c.spikes[k]=0;
+  }
+  for(let i=0;i<20;i++)for(let j=0;j<10;j++){
+    const v=a[WEIGHT+i*10+j],p=at(i),q=at(20+j);
+    g.strokeStyle=i<10?C.left:C.right;g.globalAlpha=.03+v*(.16+.5*c.glow[i]);g.lineWidth=.3+2*v*v;
+    g.beginPath();g.moveTo(...p);g.bezierCurveTo(w*.4,p[1],w*.6,q[1],...q);g.stroke();
+  }
+  for(let k=0;k<30;k++){
+    const[x,y]=at(k),left=k<10||(k>19&&k<25),r=Math.min(k<20?6:9,H/50+(k<20?0:3));
+    g.globalAlpha=1;g.fillStyle='#10312d';g.beginPath();g.arc(x,y,r+2,0,7);g.fill();
+    g.fillStyle=left?C.left:C.right;g.globalAlpha=.3;g.beginPath();g.arc(x,y,r,0,7);g.fill();
+    g.fillStyle=C.ink;g.globalAlpha=c.glow[k];g.beginPath();g.arc(x,y,r,0,7);g.fill();
+  }
+  g.globalAlpha=1;g.fillStyle=C.ink;g.font='600 14px Figtree,system-ui,sans-serif';
+  g.textAlign='left';g.fillText('Left smell',8,14);g.fillText('Right smell',8,h-5);
+  g.textAlign='right';g.fillText('Left motor',w-8,14);g.fillText('Right motor',w-8,h-5);
+}
+const NAMES=['Left smell to left motor','Left smell to right motor','Right smell to left motor','Right smell to right motor'];
+$('paths').innerHTML=NAMES.map((n,i)=>`<div>${n}<i><b id="p${i}" style="background:var(--${i<2?'left':'right'})"></b></i></div>`).join('');
+$('speeds').innerHTML=[[.25,'¼×'],[1,'1×'],[8,'8×'],[40,'40×']].map(([x,t])=>`<button data-x="${x}" aria-label="${x} times real time">${t}</button>`).join('');
+
+const series=()=>pair.map(c=>[...c.a.slice(ROUNDS,ROUNDS+c.a[14]-1)]);
+function chart(){
+  const[A,B]=series(),svg=$('chart'),W=svg.clientWidth,key=A.length+'|'+W+'|'+marks.length;
+  if(key===drawn||!W)return;drawn=key;
+  const H=260,l=28,r=78,t=12,b=30,n=Math.max(10,A.length),top=Math.max(25,...A,...B);
+  const x=i=>l+(W-l-r)*(i+.5)/n,y=v=>H-b-(H-t-b)*v/top,line=s=>s.map((v,i)=>x(i)+','+y(v)).join(' ');
+  let o='';
+  for(let v=0;v<=top;v+=5)o+=`<line x1="${l}" x2="${W-r}" y1="${y(v)}" y2="${y(v)}" stroke="${C.line}" stroke-width="${v?.6:1.2}"/><text x="${l-8}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
+  o+=`<line x1="${l}" x2="${W-r}" y1="${y(BEST)}" y2="${y(BEST)}" stroke="${C.soft}" stroke-dasharray="3 5"/><text x="${l+6}" y="${y(BEST)-6}">Average when wired by hand</text>`;
+  const step=Math.ceil(n/10);for(let i=0;i<n;i+=step)o+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle">${i+1}</text>`;
+  for(const m of marks)if(m.at<=n)o+=`<line x1="${l+(W-l-r)*m.at/n}" x2="${l+(W-l-r)*m.at/n}" y1="${t}" y2="${H-b}" stroke="${C.ink}" stroke-width="1"/><text x="${l+(W-l-r)*m.at/n-5}" y="${t+10}" text-anchor="end">${m.text}</text>`;
+  if(!A.length)o+=`<text x="${(W-r+l)/2}" y="${y(8)}" text-anchor="middle">The first score arrives after one minute of its time</text>`;
+  else{
+    [[B,C.twin],[A,C.food]].forEach(([s,c])=>{o+=`<polyline points="${line(s)}" fill="none" stroke="${c}" stroke-width="2" stroke-linejoin="round"/><circle cx="${x(s.length-1)}" cy="${y(s.at(-1))}" r="4" fill="${c}"/>`});
+    let ya=y(A.at(-1)),yb=y(B.at(-1));if(Math.abs(ya-yb)<17){const m=(ya+yb)/2,d=ya<=yb?-8.5:8.5;ya=m+d;yb=m-d}
+    const q=x(A.length-1)+9;o+=`<text x="${q}" y="${ya+4}" style="fill:${C.ink}">Learner</text><text x="${q}" y="${yb+4}">Twin</text>`;
+  }
+  svg.innerHTML=o;
+  svg.onpointermove=ev=>{
+    const i=Math.floor((ev.clientX-svg.getBoundingClientRect().left-l)/(W-l-r)*n),T=$('tip');
+    if(i<0||i>=A.length){T.style.display='none';return}
+    T.textContent=`Minute ${i+1}: learner ${A[i]}, twin ${B[i]}`;T.style.display='block';
+    T.style.left=Math.min(ev.clientX+12,innerWidth-T.offsetWidth-8)+'px';T.style.top=ev.clientY-44+'px';
+  };
+  svg.onpointerleave=()=>$('tip').style.display='none';
+  $('rows').innerHTML=A.map((v,i)=>`<tr><td>${i+1}</td><td>${v}</td><td>${B[i]}</td></tr>`).join('');
+}
+let words=0;
+function draw(ms,now){
+  const[c,d]=pair;world($('world'),c,C.ink);world($('world2'),d,C.twin);network(c,ms);chart();
+  for(let i=0;i<4;i++)$('p'+i).style.width=c.a[10+i]*100+'%';
+  if(now-words>250||!ms){words=now;
+    const s=Math.floor(c.a[8]/1000);
+    $('stat').textContent=`${c.a[9]} eaten in ${Math.floor(s/60)} min ${s%60} s`;$('stat2').textContent=`${d.a[9]} eaten`;
+    $('dope').textContent='Dopamine '+(c.a[5]>.1?'above normal':c.a[5]<-.1?'below normal':'normal');}
+}
+function frame(now){
+  const gap=Math.min(50,now-last);last=now;let ran=0;
+  if(playing){
+    owed+=gap*speed;const t0=performance.now();
+    while(owed>=1){
+      const n=Math.min(40,Math.floor(owed));pair.forEach(c=>{e.spike_run(c.h,n);look(c)});owed-=n;ran+=n;
+      if(performance.now()-t0>14){owed=0;break} // a slow device runs slower instead of freezing
+    }
+  }
+  try{draw(ran,now)}catch(x){fail(x);return}
+  requestAnimationFrame(frame);
+}
+function fail(x){$('error').textContent='The simulation could not run in this browser: '+x.message}
+const mark=text=>{marks.push({at:pair[0].a[8]/60000,text});drawn=''};
+$('play').onclick=()=>{playing=!playing;labels()};
+$('speeds').onclick=ev=>{const b=ev.target.closest('button');if(b){speed=+b.dataset.x;owed=0;labels()}};
+$('learn').onclick=()=>{learning=!learning;apply()};
+$('swap').onclick=()=>{swapped=!swapped;mark(swapped?'Swapped':'Swapped back');apply()};
+$('fresh').onclick=()=>{seed=1+Math.floor(Math.random()*1e6);start()};
+(async()=>{
+  const m=await WebAssembly.instantiate(Uint8Array.from(atob(WASM),c=>c.charCodeAt(0)),{});
+  e=m.instance.exports;e.__wasm_call_ctors?.();buf=e.blood_alloc(8*SLOTS,16)>>>0;
+  start();last=performance.now();requestAnimationFrame(frame);
+})().catch(fail);
+}
+</script></body></html>
