@@ -1,0 +1,288 @@
+/// The brain: 200 spiking neurons that choose which band to listen to, and say which parts of the
+/// world they expect to hear there.
+///
+/// - 12 clock neurons, each excited around its own time of day.
+/// - 32 echo neurons, one per region, that fire while that region was heard recently.
+/// - 30 band neurons, 5 for each band. Those of one band excite each other.
+/// - 8 inhibitory neurons that quiet all band neurons, so only one band can win.
+/// - 72 meeting neurons, one for each clock neuron and band. They fire only when both do.
+/// - 32 region neurons. The faster one fires, the surer the brain is that it will hear that region.
+/// - 14 expectation neurons, whose firing rate is the score the brain expects.
+///
+/// Clock and echo neurons learn which band to choose, from dopamine. Meeting and echo neurons learn
+/// which regions to expect, from whether each region was then heard.
+namespace explorer
+
+pub const HOURS: u64 = 12
+pub const CREW: u64 = 5
+pub const ECHO: u64 = HOURS
+pub const BANDING: u64 = ECHO + REGIONS
+pub const QUIETING: u64 = BANDING + BANDS * CREW
+pub const MEETING: u64 = QUIETING + 8
+pub const REGION: u64 = MEETING + HOURS * BANDS
+pub const EXPECTING: u64 = REGION + REGIONS
+pub const NEURONS: u64 = EXPECTING + 14
+/// Clock and echo neurons together: everything the choice of band depends on.
+pub const SENSES: u64 = HOURS + REGIONS
+/// Meeting and echo neurons together: everything the regions depend on.
+pub const CLUES: u64 = HOURS * BANDS + REGIONS
+/// One step is a millisecond, and one thought is this many.
+pub const DT: f64 = 0.001
+pub const THOUGHT: u64 = 300
+/// Everything is read from the spikes after this step, once one band has won.
+pub const SETTLED: u64 = 120
+
+pub struct Tuning {
+    pub tau_membrane: f64 = 0.020
+    pub tau_synapse: f64 = 0.010
+    pub tau_stdp: f64 = 0.020
+    pub noise: f64 = 0.05
+    /// Hours around its own time in which a clock neuron fires.
+    pub clock_width: f64 = 1.3
+    pub sense: f64 = 2.2
+    pub band_bias: f64 = 1.15
+    pub band_gain: f64 = 1.2
+    pub friends: f64 = 0.25
+    pub inhibition: f64 = 1.0
+    /// Restlessness: before each thought, every band gets a random push. The size shrinks from the
+    /// first to the second as a time of day becomes familiar.
+    pub babble: f64 = 0.5
+    pub calm_babble: f64 = 0.12
+    pub settle: f64 = 60.0
+    /// Learning rate for the choice of band, at first and once familiar.
+    pub rate: f64 = 0.02
+    pub calm_rate: f64 = 0.004
+    /// How far below expectation the running average must fall for everything to feel unfamiliar.
+    pub upset: f64 = 0.35
+    /// Points of score that count as one unit of dopamine.
+    pub unit: f64 = 5.0
+    pub mood_looks: f64 = 60.0
+    pub region_bias: f64 = 0.8
+    pub region_gain: f64 = 3.0
+    pub region_rate: f64 = 0.01
+    pub echo_rate: f64 = 0.002
+    /// Spikes of a region neuron in one thought that stand for certainty.
+    pub certain: f64 = 10.0
+    pub expect_bias: f64 = 0.9
+    pub expect_gain: f64 = 0.4
+    pub expect_rate: f64 = 0.03
+    /// Spikes per expectation neuron in one thought for each point of score.
+    pub expect_slope: f64 = 1.0
+}
+
+pub struct Brain {
+    pub t: Tuning
+    pub v: Vec<f64>
+    pub rest: Vec<u64>
+    pub fired: Vec<bool>
+    pub drive: Vec<f64>
+    pub trace: Vec<f64>
+    /// What each clock and echo neuron takes in.
+    pub sight: Vec<f64>
+    /// Spikes in the latest thought, and those after it settled.
+    pub spikes: Vec<u64>
+    pub late: Vec<u64>
+    /// Synapses, each from -1 to 1. From sense `i` to band `b`, shared by its crew, at `i * BANDS + b`.
+    pub w: Vec<f64>
+    pub elig: Vec<f64>
+    /// From clue `i` to region `r` at `i * REGIONS + r`.
+    pub wr: Vec<f64>
+    /// From sense `i` to the expectation neurons.
+    pub wx: Vec<f64>
+    pub push: Vec<f64>
+    pub known: Vec<f64>
+    pub mood: f64
+    pub restless: f64
+    pub step: u64
+    pub band: u64
+    pub expected: f64
+    /// How sure the brain is of each region, from 0 to 1.
+    pub hopes: Vec<f64>
+}
+
+pub fn Brain.new(move t: Tuning, mut rng: std.rand.Rng) -> Brain {
+    let w: Vec<f64> = []
+    for _ in 0..SENSES * BANDS { w.push(rng.range_f64(-0.03, 0.03)) }
+    Brain {
+        t, w
+        v: Vec.filled(NEURONS, 0.0)
+        rest: Vec.filled(NEURONS, 0)
+        fired: Vec.filled(NEURONS, false)
+        drive: Vec.filled(NEURONS, 0.0)
+        trace: Vec.filled(NEURONS, 0.0)
+        sight: Vec.filled(SENSES, 0.0)
+        spikes: Vec.filled(NEURONS, 0)
+        late: Vec.filled(NEURONS, 0)
+        elig: Vec.filled(SENSES * BANDS, 0.0)
+        wr: Vec.filled(CLUES * REGIONS, 0.0)
+        wx: Vec.filled(SENSES, 0.0)
+        push: Vec.filled(BANDS, 0.0)
+        known: Vec.filled(HOURS, 0.0)
+        mood: 0.0, restless: 1.0, step: 0, band: 0, expected: 0.0
+        hopes: Vec.filled(REGIONS, 0.0)
+    }
+}
+
+/// Starts a thought at this time of day. `echoes` says how recently each region was heard, from 1
+/// for just now down to 0.
+pub fn Brain.begin(mut b: Brain, utc: f64, echoes: [f64], mut rng: std.rand.Rng) {
+    for k in 0..NEURONS {
+        b.v[k] = rng.unit() * 0.6
+        b.rest[k] = 0
+        b.drive[k] = 0.0
+        b.trace[k] = 0.0
+        b.spikes[k] = 0
+        b.late[k] = 0
+    }
+    for i in 0..b.elig.len() { b.elig[i] = 0.0 }
+    b.restless = 0.0
+    let total = 0.0
+    for i in 0..HOURS {
+        let gap = std.f64.abs(utc - 2.0 * i.to_f64())
+        let x = std.f64.min(gap, 24.0 - gap) / b.t.clock_width
+        let g = std.f64.exp(-0.5 * x * x)
+        b.sight[i] = b.t.sense * g
+        b.restless += g * (1.0 - b.known[i])
+        total += g
+    }
+    b.restless = b.restless / total
+    for r in 0..REGIONS { b.sight[ECHO + r] = b.t.sense * echoes[r] }
+    let size = b.t.calm_babble + (b.t.babble - b.t.calm_babble) * b.restless
+    for k in 0..BANDS { b.push[k] = size * rng.normal() }
+    b.step = 0
+}
+
+/// Advances one neuron by a millisecond.
+priv fn integrate(mut b: Brain, k: u64, input: f64, mut rng: std.rand.Rng) {
+    b.fired[k] = false
+    if b.rest[k] > 0 {
+        b.rest[k] -= 1
+        return
+    }
+    let v = b.v[k] + (input - b.v[k]) * DT / b.t.tau_membrane + b.t.noise * 3.4641 * (rng.unit() - 0.5)
+    if v >= 1.0 {
+        b.v[k] = 0.0
+        b.rest[k] = 3
+        b.fired[k] = true
+        b.spikes[k] += 1
+        if b.step >= SETTLED { b.late[k] += 1 }
+    } else {
+        b.v[k] = std.f64.max(v, 0.0)
+    }
+}
+
+/// One millisecond of thinking.
+pub fn Brain.think(mut b: Brain, mut rng: std.rand.Rng) {
+    let hush = 0.0
+    for k in QUIETING..MEETING { hush += b.drive[k] / 8.0 }
+    for i in 0..SENSES {
+        let input = b.sight[i]
+        if input > 0.3 { integrate(mut b, i, input, mut rng) } else { b.fired[i] = false }
+    }
+    for j in 0..BANDS * CREW {
+        let k = BANDING + j
+        integrate(mut b, k, b.t.band_bias + b.push[j / CREW] + b.drive[k] - b.t.inhibition * hush, mut rng)
+    }
+    for k in QUIETING..REGION { integrate(mut b, k, b.drive[k], mut rng) }
+    for k in REGION..EXPECTING { integrate(mut b, k, b.t.region_bias + b.drive[k], mut rng) }
+    for k in EXPECTING..NEURONS { integrate(mut b, k, b.t.expect_bias + b.drive[k], mut rng) }
+
+    let keep = 1.0 - DT / b.t.tau_synapse
+    let fade = 1.0 - DT / b.t.tau_stdp
+    for k in 0..NEURONS {
+        b.drive[k] = b.drive[k] * keep
+        b.trace[k] = b.trace[k] * fade
+    }
+    b.step += 1
+    for i in 0..SENSES {
+        if !b.fired[i] { continue }
+        b.trace[i] += 1.0
+        for j in 0..BANDS * CREW { b.drive[BANDING + j] += b.t.band_gain * b.w[i * BANDS + j / CREW] }
+        for k in EXPECTING..NEURONS { b.drive[k] += b.t.expect_gain * b.wx[i] }
+        if i < HOURS {
+            for j in 0..BANDS { b.drive[MEETING + i * BANDS + j] += 1.3 }
+        } else {
+            b.tell(HOURS * BANDS + i - ECHO)
+        }
+    }
+    for j in 0..BANDS * CREW {
+        if !b.fired[BANDING + j] { continue }
+        let c = j / CREW
+        for k in 0..CREW { b.drive[BANDING + c * CREW + k] += b.t.friends }
+        for k in QUIETING..MEETING { b.drive[k] += 0.5 }
+        for i in 0..HOURS { b.drive[MEETING + i * BANDS + c] += 0.26 }
+        if b.step > SETTLED {
+            // A band spike marks the synapses from sense neurons that have just fired.
+            for i in 0..SENSES { b.elig[i * BANDS + c] += b.trace[i] }
+        }
+    }
+    for k in QUIETING..MEETING {
+        if b.fired[k] { b.drive[k] = 0.0 }
+    }
+    for i in 0..HOURS * BANDS {
+        if b.fired[MEETING + i] { b.tell(i) }
+    }
+}
+
+/// Clue `i` fired: pass it on to every region neuron.
+priv fn Brain.tell(mut b: Brain, i: u64) {
+    for r in 0..REGIONS { b.drive[REGION + r] += b.t.region_gain * b.wr[i * REGIONS + r] }
+}
+
+/// Reads out the thought: the band to listen to, the score to expect and the regions to expect.
+pub fn Brain.decide(mut b: Brain) {
+    let most: u64 = 0
+    for c in 0..BANDS {
+        let n: u64 = 0
+        for k in 0..CREW { n += b.late[BANDING + c * CREW + k] }
+        if n > most {
+            most = n
+            b.band = c
+        }
+    }
+    for r in 0..REGIONS { b.hopes[r] = std.f64.min(b.late[REGION + r].to_f64() / b.t.certain, 1.0) }
+    let n: u64 = 0
+    for k in EXPECTING..NEURONS { n += b.late[k] }
+    b.expected = n.to_f64() / 14.0 / b.t.expect_slope
+}
+
+/// Dopamine arrives: how much better the score was than expected. Marked synapses strengthen if it
+/// is above zero and weaken if below, and the bands compete for each sense neuron.
+pub fn Brain.reinforce(mut b: Brain, surprise: f64) {
+    let dopamine = surprise / b.t.unit
+    b.mood += (dopamine - b.mood) / b.t.mood_looks
+    if b.mood < -b.t.upset {
+        for i in 0..HOURS { b.known[i] = 0.0 }
+        b.mood = 0.0
+    }
+    let d = std.f64.clamp(dopamine, -3.0, 3.0)
+    let rate = d * (b.t.calm_rate + (b.t.rate - b.t.calm_rate) * b.restless)
+    for i in 0..SENSES {
+        let pre = b.spikes[i].to_f64() / 20.0
+        if pre == 0.0 { continue }
+        let mean = 0.0
+        for c in 0..BANDS { mean += b.elig[i * BANDS + c] / BANDS.to_f64() }
+        for c in 0..BANDS {
+            let k = i * BANDS + c
+            b.w[k] = std.f64.clamp(b.w[k] + rate * (b.elig[k] - mean) / 50.0, -1.0, 1.0)
+        }
+        b.wx[i] = std.f64.clamp(b.wx[i] + b.t.expect_rate * d * pre, -1.0, 1.0)
+        if i < HOURS { b.known[i] += (1.0 - b.known[i]) * std.f64.min(pre, 1.0) / b.t.settle }
+    }
+}
+
+/// The band has been listened to. Each region neuron finds out whether its region was heard, and
+/// its synapses from neurons that fired move to make it more right next time.
+pub fn Brain.correct(mut b: Brain, heard: [bool]) {
+    for i in 0..CLUES {
+        let clock = i < HOURS * BANDS
+        let n = b.late[if clock { MEETING + i } else { ECHO + i - HOURS * BANDS }]
+        if n == 0 { continue }
+        let rate = (if clock { b.t.region_rate } else { b.t.echo_rate }) * n.to_f64() / 10.0
+        for r in 0..REGIONS {
+            let miss = (if heard[r] { 1.0 } else { 0.0 }) - b.hopes[r]
+            let k = i * REGIONS + r
+            b.wr[k] = std.f64.clamp(b.wr[k] + rate * miss, -1.0, 1.0)
+        }
+    }
+}

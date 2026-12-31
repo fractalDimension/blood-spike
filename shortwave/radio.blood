@@ -1,0 +1,178 @@
+/// The radio side: how strongly a town's signal arrives, by hour, season, sun and band.
+///
+/// Signals hop between the ground and the F2 layer, some 300 km up. A band is too high in frequency
+/// when the layer no longer bends it back, and too low when the sunlit D layer below absorbs it.
+/// The README says where each formula comes from.
+namespace explorer
+
+pub const BANDS: u64 = 6
+/// FT8 frequencies in MHz, for 80, 40, 30, 20, 15 and 10 metres.
+pub const MHZ: [f64; 6] = [3.573, 7.074, 10.136, 14.074, 21.074, 28.074]
+const EARTH_KM: f64 = 6371.0
+/// The weakest FT8 signal that can be decoded, in dB against the noise in 2500 Hz.
+pub const DECODES: f64 = -21.0
+const DEGREE: f64 = 0.017453292519943295
+
+/// What the upper atmosphere is doing beyond the monthly average.
+@derive(Copy)
+pub struct Weather {
+    /// Smoothed sunspot number.
+    pub sunspots: f64
+    /// Today's highest usable frequency, as a multiple of the average one.
+    pub lift: f64 = 1.0
+    /// Strength of a geomagnetic storm, from 0 to 1.
+    pub storm: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct Spot {
+    pub lat: f64
+    pub lon: f64
+}
+
+/// A path from a town to home, with everything about it that doesn't change with time.
+pub struct Route {
+    pub km: f64
+    /// Direction of the town seen from home, in degrees from north.
+    pub bearing: f64
+    pub hops: u64
+    /// Where the path crosses the F2 layer, for the hops that decide the highest usable frequency.
+    pub bends: Vec<Spot>
+    /// Middle of each hop, for absorption.
+    pub mids: Vec<Spot>
+    /// MUF over critical frequency.
+    pub slant: f64
+    /// Slant of the ray through the D layer.
+    pub graze: f64
+    /// Length of the ray itself in km.
+    pub ray: f64
+}
+
+/// One path at one moment, before choosing a band.
+@derive(Copy)
+pub struct Sky {
+    pub muf: f64
+    /// Sum over the hops of how sunlit the D layer is, times the slant.
+    pub dark: f64
+    /// Extra loss from the auroral zone in dB.
+    pub aurora: f64
+}
+
+/// The spot a fraction `f` of the way from `a` to `b`, along the great circle.
+pub fn between(a: Spot, b: Spot, f: f64) -> Spot {
+    let c = arc(a, b)
+    if c < 0.000001 { return a }
+    let p = std.f64.sin((1.0 - f) * c) / std.f64.sin(c)
+    let q = std.f64.sin(f * c) / std.f64.sin(c)
+    let ca = std.f64.cos(a.lat * DEGREE)
+    let cb = std.f64.cos(b.lat * DEGREE)
+    let x = p * ca * std.f64.cos(a.lon * DEGREE) + q * cb * std.f64.cos(b.lon * DEGREE)
+    let y = p * ca * std.f64.sin(a.lon * DEGREE) + q * cb * std.f64.sin(b.lon * DEGREE)
+    let z = p * std.f64.sin(a.lat * DEGREE) + q * std.f64.sin(b.lat * DEGREE)
+    Spot { lat: std.f64.atan2(z, std.f64.hypot(x, y)) / DEGREE, lon: std.f64.atan2(y, x) / DEGREE }
+}
+
+/// Angle between two spots at the centre of the earth, in radians.
+pub fn arc(a: Spot, b: Spot) -> f64 {
+    let c = std.f64.sin(a.lat * DEGREE) * std.f64.sin(b.lat * DEGREE) + std.f64.cos(a.lat * DEGREE) * std.f64.cos(b.lat * DEGREE) * std.f64.cos((a.lon - b.lon) * DEGREE)
+    std.f64.acos(std.f64.clamp(c, -1.0, 1.0))
+}
+
+pub fn Route.new(town: Spot, home: Spot) -> Route {
+    let angle = arc(town, home)
+    let km = angle * EARTH_KM
+    let hops = std.f64.ceil(std.f64.max(km, 1.0) / 4000.0).to_u64()
+    let hop = angle / hops.to_f64()
+    let bends: Vec<Spot> = []
+    let half = 0.5 / hops.to_f64()
+    bends.push(between(town, home, half))
+    if hops > 1 { bends.push(between(town, home, 1.0 - half)) }
+    let mids: Vec<Spot> = []
+    for i in 0..hops { mids.push(between(town, home, (2 * i + 1).to_f64() * half)) }
+    let s = std.f64.sin(std.f64.min(2.5 * hop, 1.5708))
+    // The ray leaves the ground at this angle to reach 300 km halfway through the hop.
+    let up = std.f64.atan2(std.f64.cos(hop / 2.0) - EARTH_KM / (EARTH_KM + 300.0), std.f64.sin(hop / 2.0))
+    let through = EARTH_KM / (EARTH_KM + 100.0) * std.f64.cos(up)
+    let y = std.f64.sin((home.lon - town.lon) * DEGREE) * -std.f64.cos(town.lat * DEGREE)
+    let x = std.f64.cos(home.lat * DEGREE) * std.f64.sin(town.lat * DEGREE) - std.f64.sin(home.lat * DEGREE) * std.f64.cos(town.lat * DEGREE) * std.f64.cos((town.lon - home.lon) * DEGREE)
+    let leg = std.f64.hypot(EARTH_KM * std.f64.sin(hop / 2.0), (EARTH_KM + 300.0) - EARTH_KM * std.f64.cos(hop / 2.0))
+    Route {
+        km, hops, bends, mids
+        bearing: std.f64.atan2(y, x) / DEGREE
+        slant: 1.0 + 2.5 * s * std.f64.sqrt(s)
+        graze: 1.0 / std.f64.sqrt(1.0 - through * through)
+        ray: 2.0 * leg * hops.to_f64()
+    }
+}
+
+/// How far north the sun stands, in radians. Day 0 is the first of January.
+pub fn declination(day: f64) -> f64 { -0.409 * std.f64.cos(0.0172142 * (day + 10.0)) }
+
+/// Solar time in hours at a longitude.
+pub fn solar(lon: f64, utc: f64) -> f64 {
+    let h = utc + lon / 15.0
+    h - 24.0 * std.f64.floor(h / 24.0)
+}
+
+pub fn sun_height(s: Spot, utc: f64, day: f64) -> f64 {
+    let d = declination(day)
+    let h = (solar(s.lon, utc) - 12.0) * 15.0 * DEGREE
+    std.f64.sin(s.lat * DEGREE) * std.f64.sin(d) + std.f64.cos(s.lat * DEGREE) * std.f64.cos(d) * std.f64.cos(h)
+}
+
+/// How strongly the sun has charged the F2 layer, from 0 to 1. The layer lags behind the sun by day
+/// and drains slowly at night.
+pub fn charge(s: Spot, utc: f64, day: f64) -> f64 {
+    let d = declination(day)
+    let lat = s.lat * DEGREE
+    let c = (-0.26 - std.f64.sin(lat) * std.f64.sin(d)) / (std.f64.cos(lat) * std.f64.cos(d) + 0.001)
+    if c >= 1.0 { return 0.0 }
+    let long = std.f64.max(24.0 / std.f64.PI * std.f64.acos(std.f64.max(c, -1.0)), 0.5)
+    let top = std.f64.abs(std.f64.cos(lat - d))
+    let lag = std.f64.max(9.7 * std.f64.pow(top, 9.6), 0.1)
+    let since = solar(s.lon, utc) - 12.0 + long / 2.0
+    let t = since - 24.0 * std.f64.floor(since / 24.0)
+    let g = std.f64.PI * lag / long
+    let left = top * g * (std.f64.exp(-long / lag) + 1.0) / (1.0 + g * g)
+    if t > long { return left * std.f64.exp((long - t) / 2.0) }
+    let a = std.f64.PI * t / long
+    let now = top * (std.f64.sin(a) + g * (std.f64.exp(-t / lag) - std.f64.cos(a))) / (1.0 + g * g)
+    std.f64.max(now, left * std.f64.exp((long - 24.0) / 2.0))
+}
+
+/// Latitude measured from the geomagnetic pole.
+priv fn magnetic(s: Spot) -> f64 {
+    90.0 - arc(s, Spot { lat: 80.7, lon: -72.7 }) / DEGREE
+}
+
+pub fn Route.sky(r: Route, w: Weather, utc: f64, day: f64) -> Sky {
+    let muf = 1000.0
+    for b in r.bends {
+        let critical = std.f64.sqrt(6.0 + (0.814 * w.sunspots + 22.23) * std.f64.sqrt(charge(b, utc, day)))
+        muf = std.f64.min(muf, critical * r.slant)
+    }
+    let dark = 0.0
+    let aurora = 0.0
+    for m in r.mids {
+        // Below 0.02 is night.
+        let high = std.f64.acos(std.f64.clamp(sun_height(m, utc, day), -1.0, 1.0))
+        let c = if 0.881 * high < 1.5708 { std.f64.cos(0.881 * high) } else { 0.0 }
+        dark += std.f64.pow(std.f64.max(c, 0.02), 1.3) * r.graze
+        let edge = 60.0 - 8.0 * w.storm
+        let deep = std.f64.clamp((std.f64.abs(magnetic(m)) - edge) / 6.0, 0.0, 1.0)
+        aurora += deep * (4.0 + 20.0 * w.storm)
+    }
+    Sky { muf: muf * w.lift * (1.0 - 0.25 * w.storm), dark, aurora }
+}
+
+/// Signal over noise in dB for a 50 watt station with a plain antenna, heard in a residential area.
+pub fn Route.snr(r: Route, s: Sky, w: Weather, band: u64) -> f64 {
+    let f = MHZ[band]
+    let over = f / s.muf - 1.0
+    let above = if over > 0.0 { std.f64.min(36.0 * std.f64.sqrt(over), 62.0) } else { 0.0 }
+    let absorbed = 677.2 * s.dark * (1.0 + 0.0037 * w.sunspots) / (std.f64.pow(f + 1.2, 1.98) + 10.2)
+    let loss = 32.45 + 20.0 * std.f64.log10(f) + 20.0 * std.f64.log10(r.ray) + absorbed + above + s.aurora + 2.0 * (r.hops - 1).to_f64() + 9.9
+    let noise = -204.0 + 34.0 + 72.5 - 27.7 * std.f64.log10(f)
+    17.0 - loss - noise
+}
+

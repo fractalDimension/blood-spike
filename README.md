@@ -92,3 +92,5 @@ command line, and `viewer/index.html` the page.
 ## Also here
 
 [`antenna/`](antenna/README.md): a 200-neuron brain that learns where to point an antenna to hear passing planes.
+
+[`shortwave/`](shortwave/README.md): a 200-neuron brain that learns which shortwave band to listen to, and which parts of the world it will hear.

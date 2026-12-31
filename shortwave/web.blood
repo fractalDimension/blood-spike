@@ -1,0 +1,82 @@
+/// What the browser page calls. An explorer lives behind a handle; 0 is never a valid one.
+namespace explorer
+
+/// Where each part starts in the numbers `explorer_read` writes. `viewer/index.html` uses the same.
+pub const AT_HOPES: u64 = 16
+pub const AT_SPIKES: u64 = 48
+pub const AT_HABIT: u64 = 248
+pub const AT_IDEAL: u64 = 392
+pub const AT_TOWNS: u64 = 536
+pub const AT_DAYS: u64 = 683
+pub const A_DAY: u64 = 8
+
+@export("explorer_new")
+pub fn web_new(place: u32, seed: u32, sunspots: f64) -> u64 {
+    std.hot.box_new<Sim>(Sim.new(place.to_u64(), seed.to_u64(), sunspots, true, .Score, Tuning {}))
+}
+
+@export("explorer_free")
+pub fn web_free(handle: u64) {
+    let _ = std.hot.try_box_drop<Sim>(handle)
+}
+
+@export("explorer_run")
+pub fn web_run(handle: u64, looks: u32) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s =>
+        for _ in 0..looks { s.look() }
+    }
+}
+
+@export("explorer_move")
+pub fn web_move(handle: u64, place: u32) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s => s.move_to(place.to_u64()) }
+}
+
+@export("explorer_sun")
+pub fn web_sun(handle: u64, sunspots: f64) {
+    let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s => s.weather.sunspots = sunspots }
+}
+
+/// Writes latitude, longitude and region of every town.
+@export("explorer_towns")
+pub fn web_towns(mut out: [f64]) -> u32 {
+    if out.len() < TOWNS.len() { return 0 }
+    for i in 0..TOWNS.len() { out[i] = TOWNS[i].to_f64() }
+    TOWNS.len().to_u32()
+}
+
+/// Writes the explorer's whole state. Returns how many numbers it wrote, or 0 when the handle is
+/// unknown or `out` is too small.
+@export("explorer_read")
+pub fn web_read(handle: u64, mut out: [f64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Sim>(handle) else { return 0 }
+    let wrote = s.write(mut out)
+    std.hot.box_put<Sim>(handle, move s)
+    wrote.to_u32()
+}
+
+pub fn Sim.write(s: Sim, mut out: [f64]) -> u64 {
+    if out.len() < AT_DAYS + A_DAY * s.days.len() { return 0 }
+    let head: [f64; 16] = [
+        s.looks.to_f64(), s.utc(), s.day(), s.brain.band.to_f64(), s.score, s.brain.expected,
+        s.dopamine, s.brain.restless, s.weather.storm, s.weather.lift, s.weather.sunspots,
+        s.place.at.lat, s.place.at.lon, s.days.len().to_f64(), s.today.heard, s.today.hits,
+    ]
+    for i in 0..16 { out[i] = head[i] }
+    for r in 0..REGIONS { out[AT_HOPES + r] = s.brain.hopes[r] }
+    for k in 0..NEURONS { out[AT_SPIKES + k] = s.brain.spikes[k].to_f64() }
+    for i in 0..24 * BANDS {
+        out[AT_HABIT + i] = s.habit[i]
+        out[AT_IDEAL + i] = s.ideal[i]
+    }
+    for t in 0..s.towns.len() { out[AT_TOWNS + t] = if s.towns[t] { 1.0 } else { 0.0 } }
+    for d in 0..s.days.len() {
+        let day = s.days[d]
+        let row: [f64; 8] = [
+            day.points[BRAIN], day.points[FORECAST], day.points[RULE], day.points[ORACLE],
+            day.heard, day.hits, day.hoped, day.points[RANDOM],
+        ]
+        for i in 0..A_DAY { out[AT_DAYS + A_DAY * d + i] = row[i] }
+    }
+    AT_DAYS + A_DAY * s.days.len()
+}
