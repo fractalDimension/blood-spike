@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Spiking food seeker</title>
-<meta name="claude:search" content="A live simulation of a small creature whose 30 spiking neurons learn to steer it toward food. Watch the creature, its network and its score improve beside a twin that never learns, change the speed, or swap its antennae and see it relearn. A dark green neural network and artificial life demo, like a Braitenberg vehicle.">
+<meta name="claude:search" content="A live simulation of a small creature whose layered brain of up to 58 spiking neurons learns to steer it toward food. Watch the creature, its network and its score improve beside a twin that never learns, choose how many hidden layers it has, change the speed, or swap its antennae and see it relearn. A dark green neural network and artificial life demo, like a Braitenberg vehicle.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600&family=Gabarito:wght@700&display=swap" rel="stylesheet">
 <style>
@@ -16,8 +16,8 @@ p{margin:0;max-width:68ch}.soft{color:var(--soft)}
 button{font:600 16px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;min-height:44px;padding:0 16px;cursor:pointer}
 button:hover{border-color:var(--soft)}button:focus-visible{outline:3px solid var(--food);outline-offset:2px}
 button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.speeds{display:flex}.speeds button{border-radius:0;margin-left:-1px;padding:0 13px}
-.speeds button:first-child{border-radius:10px 0 0 10px;margin:0}.speeds button:last-child{border-radius:0 10px 10px 0}
+.speeds{display:flex;align-items:center}.speeds span{margin-right:10px;color:var(--soft)}.speeds button{border-radius:0;margin-left:-1px;padding:0 13px}
+.speeds button:first-of-type{border-radius:10px 0 0 10px;margin:0}.speeds button:last-child{border-radius:0 10px 10px 0}
 .top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:16px}
 .low{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:16px;margin-top:16px}
 section{background:var(--panel);border-radius:16px;padding:16px;display:flex;flex-direction:column;gap:10px}
@@ -36,10 +36,11 @@ details{margin-top:4px}summary{cursor:pointer;min-height:32px;color:var(--soft)}
 @media(max-width:640px){.top,.low{grid-template-columns:minmax(0,1fr)}}
 </style></head><body><main>
 <h1>Spiking food seeker</h1>
-<p class="soft">This creature starts out not knowing how to steer. Its 30 neurons learn, from a dopamine-like signal, to turn toward the smell of food.</p>
+<p class="soft">This creature starts out not knowing how to steer. Its brain is made of spiking neurons in layers, and learns to turn toward the smell of food.</p>
 <div class="bar">
 <button id="play">Pause</button>
 <div class="speeds" role="group" aria-label="Speed" id="speeds"></div>
+<div class="speeds" role="group" aria-label="Hidden layers" id="shape"><span>Hidden layers</span><button data-n="0">0</button><button data-n="1">1</button><button data-n="2">2</button></div>
 <button id="learn" aria-pressed="true">Learning on</button>
 <button id="swap" aria-pressed="false">Swap antennae</button>
 <button id="fresh">New creature</button>
@@ -47,7 +48,7 @@ details{margin-top:4px}summary{cursor:pointer;min-height:32px;color:var(--soft)}
 <p id="error" role="alert"></p>
 <div class="top">
 <section><div class="head"><h2>The learner</h2><span class="soft" id="stat"></span></div><canvas class="world" id="world" role="img" aria-label="The learning creature moving among food pellets"></canvas></section>
-<section><div class="head"><h2>Its network</h2><span class="soft" id="dope"></span></div><canvas id="net" role="img" aria-label="Smell neurons on the left joined to motor neurons on the right; thicker lines are stronger connections"></canvas><div class="paths" id="paths"></div></section>
+<section><div class="head"><h2>Its network</h2><span class="soft" id="dope"></span></div><canvas id="net" role="img" aria-label="Smell neurons on the left, hidden layers in the middle and motor neurons on the right; thicker lines are stronger connections"></canvas><div class="paths" id="paths"></div></section>
 </div>
 <div class="low">
 <section><div class="head"><h2>Food found each minute</h2><span class="soft">in the creature's own time</span></div><svg id="chart" role="img" aria-label="Food found each minute by the learner and by its twin that never learns"></svg>
@@ -55,27 +56,28 @@ details{margin-top:4px}summary{cursor:pointer;min-height:32px;color:var(--soft)}
 <section><div class="head"><h2>Its twin, not learning</h2><span class="soft" id="stat2"></span></div><canvas class="world" id="world2" role="img" aria-label="The twin that never learns"></canvas></section>
 </div>
 <div class="how">
-<div><h2>What it has to discover</h2><p class="soft">Each motor pushes one side, so a stronger right motor turns it left. To reach food on its left, the left smell neurons must drive the right motor. Watch the lines cross.</p></div>
-<div><h2>How it learns</h2><p class="soft">When a smell neuron fires just before a motor neuron, their connection is marked for about half a second. If the smell then grows faster than expected, dopamine rises and marked connections strengthen. If it grows slower, they weaken.</p></div>
-<div><h2>Things to try</h2><p class="soft">Wait until it steers well, then swap its antennae. Everything it learned is now backwards, and it has to unlearn it. Slow down to quarter speed to see single spikes.</p></div>
+<div><h2>What it has to discover</h2><p class="soft">Each motor pushes one side, so a stronger right motor turns it left. To reach food on its left, the left smell must end up driving the right motor. With hidden layers, that signal has to find a path through neurons that start out meaning nothing.</p></div>
+<div><h2>How it learns</h2><p class="soft">When one neuron fires just before the next, their connection is marked for about half a second. If the smell then grows faster than expected, dopamine rises and marked connections strengthen. Hidden neurons also learn from timing alone, which makes each one pick a side. Its colour shows which smell it has come to follow.</p></div>
+<div><h2>Things to try</h2><p class="soft">Once it steers well, swap its antennae and watch it unlearn and relearn. Try other numbers of hidden layers. Slow down to quarter speed to follow spikes from layer to layer.</p></div>
 </div>
 </main><div id="tip"></div>
 <script>
 {
 const WASM="__SPIKE_WASM__";
-const FOOD=16,COUNT=22,WEIGHT=82,ROUNDS=282,SLOTS=8000,BEST=17;
+const FOOD=16,LAYERS=22,COUNT=27,SLOTS=8000,BEST=[16.9,17.7,18.6]; // BEST: average score over 20 minutes when wired by hand
 const C={left:'#ee7156',right:'#4fa3e0',food:'#e3d04a',ink:'#f1f5ea',soft:'#a9c0b8',line:'#2a5049',twin:'#8f9d98',ground:'#0b2421'};
 const $=i=>document.getElementById(i);
-let e,buf,pair=[],speed=8,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,learning=true,swapped=false,seed=2,owed=0,last=0,marks=[],drawn='';
+let e,buf,pair=[],speed=8,playing=!matchMedia('(prefers-reduced-motion: reduce)').matches,learning=true,swapped=false,seed=2,hidden=2,owed=0,last=0,marks=[],drawn='';
 
 function look(c){ // copies the creature's state out of the simulation
   const n=e.spike_read(c.h,buf,SLOTS),a=new Float64Array(e.memory.buffer,buf,n).slice();
-  for(let k=0;k<30;k++)c.spikes[k]+=a[COUNT+k];
+  for(let k=0;k<c.n;k++)c.spikes[k]+=a[COUNT+k];
   c.a=a;c.trail.push([a[0],a[1]]);if(c.trail.length>400)c.trail.shift();
 }
 function start(){
   pair.forEach(c=>e.spike_free(c.h));swapped=false;learning=true;marks=[];drawn='';owed=0;
-  pair=[1,0].map(l=>({h:e.spike_new(seed,l),spikes:new Float64Array(30),glow:new Float64Array(30),trail:[]}));
+  const sizes=[[20,10],[20,16,10],[20,16,12,10]][hidden],n=sizes.reduce((x,y)=>x+y),w=sizes.slice(1).reduce((t,x,i)=>t+x*sizes[i],0);
+  pair=[1,0].map(l=>({h:e.spike_new(hidden,seed,l),sizes,n,weight:COUNT+n,rounds:COUNT+n+w,spikes:new Float64Array(n),glow:new Float64Array(n),trail:[]}));
   pair.forEach(look);labels();
 }
 function labels(){
@@ -83,6 +85,7 @@ function labels(){
   $('learn').textContent=learning?'Learning on':'Learning off';$('learn').setAttribute('aria-pressed',learning);
   $('swap').textContent=swapped?'Antennae swapped':'Swap antennae';$('swap').setAttribute('aria-pressed',swapped);
   for(const b of $('speeds').children)b.setAttribute('aria-pressed',+b.dataset.x===speed);
+  for(const b of $('shape').querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.n===hidden);
 }
 function apply(){e.spike_set(pair[0].h,learning?1:0,swapped?1:0);e.spike_set(pair[1].h,0,swapped?1:0);labels()}
 function fit(cv){
@@ -114,33 +117,57 @@ function world(cv,c,body){
   g.fillStyle=C.ground;for(const m of[1,-1]){g.beginPath();g.arc(1.4,m*.75,.32,0,7);g.fill()}
   g.restore();
 }
+// Coral for neurons that follow the left smell, blue for the right, grey for no preference.
+const mix=(p,q,t)=>p.map((x,i)=>Math.round(x+(q[i]-x)*t)),CORAL=[238,113,86],BLUE=[79,163,224],GREY=[169,192,184];
+const tint=t=>{const d=Math.max(-1,Math.min(1,(t-.5)*2.6));return`rgb(${mix(GREY,d>0?CORAL:BLUE,Math.abs(d))})`};
 function network(c,ms){
-  const[g,w,h]=fit($('net')),a=c.a,top=24,x0=26,x1=w-26,H=h-top-24;
-  const at=k=>k<20?[x0,top+H*(k+(k>9?1.5:0)+.5)/21.5]:[x1,top+H*((k-20)*1.7+(k>24?2.6:0)+1.6)/21];
-  for(let k=0;k<30;k++){
-    const hit=c.spikes[k]>0&&ms>0?Math.min(1,.35+c.spikes[k]/ms*18):0;
+  const[g,w,h]=fit($('net')),a=c.a,S=c.sizes,end=S.length-1,x0=26,x1=w-26,top=44,H=h-top-24,pos=[],col=[],follow=[];
+  S.forEach((n,l)=>{for(let i=0;i<n;i++){
+    const split=l===0||l===end,right=i>=n/2,gap=split?1.5:0;
+    pos.push([x0+(x1-x0)*l/end,top+H*(i+.5+(split&&right?gap:0))/(n+gap)]);
+  }});
+  const flow=Float64Array.from({length:c.n},(_,k)=>k<10?1:0); // how much each neuron follows the left smell
+  let at=c.weight,from=0;
+  for(let l=0;l<end;l++){
+    const n=S[l],m=S[l+1],to=from+n;
+    if(l+1<end)for(let j=0;j<m;j++){let L=0,T=1e-9;for(let i=0;i<n;i++){const v=a[at+i*m+j];L+=v*flow[from+i];T+=v}flow[to+j]=L/T}
+    at+=n*m;from=to;
+  }
+  for(let k=0;k<c.n;k++){
+    const hit=c.spikes[k]>0&&ms>0?Math.min(1,.35+c.spikes[k]/ms*14):0;
     c.glow[k]=Math.max(hit,c.glow[k]*(ms>0?.8:1));c.spikes[k]=0;
+    const m=k-(c.n-10);col[k]=m<0?tint(flow[k]):m<5?C.left:C.right;
   }
-  for(let i=0;i<20;i++)for(let j=0;j<10;j++){
-    const v=a[WEIGHT+i*10+j],p=at(i),q=at(20+j);
-    g.strokeStyle=i<10?C.left:C.right;g.globalAlpha=.03+v*(.16+.5*c.glow[i]);g.lineWidth=.3+2*v*v;
-    g.beginPath();g.moveTo(...p);g.bezierCurveTo(w*.4,p[1],w*.6,q[1],...q);g.stroke();
+  at=c.weight;from=0;
+  for(let l=0;l<end;l++){
+    const n=S[l],m=S[l+1],to=from+n;
+    for(let i=0;i<n;i++){
+      g.strokeStyle=col[from+i];const p=pos[from+i];
+      for(let j=0;j<m;j++){
+        const v=a[at+i*m+j],q=pos[to+j],b=(q[0]-p[0])*.4;
+        g.globalAlpha=.02+v*(.12+.5*c.glow[from+i]);g.lineWidth=.3+1.8*v*v;
+        g.beginPath();g.moveTo(...p);g.bezierCurveTo(p[0]+b,p[1],q[0]-b,q[1],...q);g.stroke();
+      }
+    }
+    at+=n*m;from=to;
   }
-  for(let k=0;k<30;k++){
-    const[x,y]=at(k),left=k<10||(k>19&&k<25),r=Math.min(k<20?6:9,H/50+(k<20?0:3));
-    g.globalAlpha=1;g.fillStyle='#10312d';g.beginPath();g.arc(x,y,r+2,0,7);g.fill();
-    g.fillStyle=left?C.left:C.right;g.globalAlpha=.3;g.beginPath();g.arc(x,y,r,0,7);g.fill();
+  for(let k=0;k<c.n;k++){
+    const[x,y]=pos[k],r=Math.min(k<20?6:8,H/50+1);
+    g.globalAlpha=1;g.fillStyle='#10312d';g.beginPath();g.arc(x,y,r+3,0,7);g.fill();
+    g.fillStyle=col[k];g.globalAlpha=.4;g.beginPath();g.arc(x,y,r,0,7);g.fill();
     g.fillStyle=C.ink;g.globalAlpha=c.glow[k];g.beginPath();g.arc(x,y,r,0,7);g.fill();
+    g.strokeStyle=col[k];g.globalAlpha=1;g.lineWidth=2;g.beginPath();g.arc(x,y,r+1,0,7);g.stroke();
   }
   g.globalAlpha=1;g.fillStyle=C.ink;g.font='600 14px Figtree,system-ui,sans-serif';
   g.textAlign='left';g.fillText('Left smell',8,14);g.fillText('Right smell',8,h-5);
   g.textAlign='right';g.fillText('Left motor',w-8,14);g.fillText('Right motor',w-8,h-5);
+  g.textAlign='center';g.fillStyle=C.soft;if(end>1)g.fillText('Hidden',w/2,14);
 }
-const NAMES=['Left smell to left motor','Left smell to right motor','Right smell to left motor','Right smell to right motor'];
-$('paths').innerHTML=NAMES.map((n,i)=>`<div>${n}<i><b id="p${i}" style="background:var(--${i<2?'left':'right'})"></b></i></div>`).join('');
+const NAMES=['Left smell reaching right motor','Right smell reaching left motor'];
+$('paths').innerHTML=NAMES.map((n,i)=>`<div>${n} <span class="soft" id="q${i}"></span><i><b id="p${i}" style="background:var(--${i?'right':'left'})"></b></i></div>`).join('');
 $('speeds').innerHTML=[[.25,'¼×'],[1,'1×'],[8,'8×'],[40,'40×']].map(([x,t])=>`<button data-x="${x}" aria-label="${x} times real time">${t}</button>`).join('');
 
-const series=()=>pair.map(c=>[...c.a.slice(ROUNDS,ROUNDS+c.a[14]-1)]);
+const series=()=>pair.map(c=>[...c.a.slice(c.rounds,c.rounds+c.a[12]-1)]);
 function chart(){
   const[A,B]=series(),svg=$('chart'),W=svg.clientWidth,key=A.length+'|'+W+'|'+marks.length;
   if(key===drawn||!W)return;drawn=key;
@@ -148,7 +175,7 @@ function chart(){
   const x=i=>l+(W-l-r)*(i+.5)/n,y=v=>H-b-(H-t-b)*v/top,line=s=>s.map((v,i)=>x(i)+','+y(v)).join(' ');
   let o='';
   for(let v=0;v<=top;v+=5)o+=`<line x1="${l}" x2="${W-r}" y1="${y(v)}" y2="${y(v)}" stroke="${C.line}" stroke-width="${v?.6:1.2}"/><text x="${l-8}" y="${y(v)+4}" text-anchor="end">${v}</text>`;
-  o+=`<line x1="${l}" x2="${W-r}" y1="${y(BEST)}" y2="${y(BEST)}" stroke="${C.soft}" stroke-dasharray="3 5"/><text x="${l+6}" y="${y(BEST)-6}">Average when wired by hand</text>`;
+  o+=`<line x1="${l}" x2="${W-r}" y1="${y(BEST[hidden])}" y2="${y(BEST[hidden])}" stroke="${C.soft}" stroke-dasharray="3 5"/><text x="${l+6}" y="${y(BEST[hidden])-6}">Average when wired by hand</text>`;
   const step=Math.ceil(n/10);for(let i=0;i<n;i+=step)o+=`<text x="${x(i)}" y="${H-8}" text-anchor="middle">${i+1}</text>`;
   for(const m of marks)if(m.at<=n)o+=`<line x1="${l+(W-l-r)*m.at/n}" x2="${l+(W-l-r)*m.at/n}" y1="${t}" y2="${H-b}" stroke="${C.ink}" stroke-width="1"/><text x="${l+(W-l-r)*m.at/n-5}" y="${t+10}" text-anchor="end">${m.text}</text>`;
   if(!A.length)o+=`<text x="${(W-r+l)/2}" y="${y(8)}" text-anchor="middle">The first score arrives after one minute of its time</text>`;
@@ -170,10 +197,11 @@ function chart(){
 let words=0;
 function draw(ms,now){
   const[c,d]=pair;world($('world'),c,C.ink);world($('world2'),d,C.twin);network(c,ms);chart();
-  for(let i=0;i<4;i++)$('p'+i).style.width=c.a[10+i]*100+'%';
+  for(let i=0;i<2;i++)$('p'+i).style.width=c.a[10+i]*100+'%';
   if(now-words>250||!ms){words=now;
     const s=Math.floor(c.a[8]/1000);
     $('stat').textContent=`${c.a[9]} eaten in ${Math.floor(s/60)} min ${s%60} s`;$('stat2').textContent=`${d.a[9]} eaten`;
+    for(let i=0;i<2;i++)$('q'+i).textContent=Math.round(c.a[10+i]*100)+'%';
     $('dope').textContent='Dopamine '+(c.a[5]>.1?'above normal':c.a[5]<-.1?'below normal':'normal');}
 }
 function frame(now){
@@ -192,6 +220,7 @@ function fail(x){$('error').textContent='The simulation could not run in this br
 const mark=text=>{marks.push({at:pair[0].a[8]/60000,text});drawn=''};
 $('play').onclick=()=>{playing=!playing;labels()};
 $('speeds').onclick=ev=>{const b=ev.target.closest('button');if(b){speed=+b.dataset.x;owed=0;labels()}};
+$('shape').onclick=ev=>{const b=ev.target.closest('button');if(b){hidden=+b.dataset.n;start()}};
 $('learn').onclick=()=>{learning=!learning;apply()};
 $('swap').onclick=()=>{swapped=!swapped;mark(swapped?'Swapped':'Swapped back');apply()};
 $('fresh').onclick=()=>{seed=1+Math.floor(Math.random()*1e6);start()};

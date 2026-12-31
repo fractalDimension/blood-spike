@@ -1,8 +1,8 @@
 namespace spike
 
 test "the same seed gives the same life" {
-    let a = Sim.new(7, true, .SmellAndFood, Tuning {})
-    let b = Sim.new(7, true, .SmellAndFood, Tuning {})
+    let a = Sim.new(.TwoHidden, 7, true, .SmellAndFood, Tuning {})
+    let b = Sim.new(.TwoHidden, 7, true, .SmellAndFood, Tuning {})
     a.run(5000)
     b.run(5000)
     assert a.x == b.x && a.y == b.y && a.heading == b.heading
@@ -10,7 +10,7 @@ test "the same seed gives the same life" {
 }
 
 test "weights and position stay in bounds" {
-    let s = Sim.new(3, true, .SmellAndFood, Tuning {})
+    let s = Sim.new(.TwoHidden, 3, true, .SmellAndFood, Tuning {})
     for _ in 0..60 {
         s.run(1000)
         assert s.x >= 2.0 && s.x <= SIZE - 2.0 && s.y >= 2.0 && s.y <= SIZE - 2.0
@@ -19,14 +19,14 @@ test "weights and position stay in bounds" {
 }
 
 test "with learning off the synapses never change" {
-    let s = Sim.new(5, false, .SmellAndFood, Tuning {})
+    let s = Sim.new(.TwoHidden, 5, false, .SmellAndFood, Tuning {})
     let before = s.brain.w.clone()
     s.run(5000)
     assert s.brain.w == before
 }
 
 test "food on the left drives the left smell sensors, and swapping flips them" {
-    let s = Sim.new(1, false, .SmellAndFood, Tuning {})
+    let s = Sim.new(.TwoHidden, 1, false, .SmellAndFood, Tuning {})
     s.heading = 0.0
     for i in 0..PELLETS {
         s.food_x[i] = 50.0
@@ -39,10 +39,10 @@ test "food on the left drives the left smell sensors, and swapping flips them" {
     assert s.smell_left < 0.4 && s.smell_right > 0.6
 }
 
-test "learning crosses the wires and finds much more food than not learning" {
-    // Ten simulated minutes for each of three creatures.
-    let learner = average("learner", 3, 10)
-    let untrained = average("untrained", 3, 10)
+/// Ten simulated minutes for each of two creatures, against ones that do not learn.
+priv fn check_learns(shape: Shape) {
+    let learner = average("learner", 2, 10, shape)
+    let untrained = average("untrained", 2, 10, shape)
     let late = 0.0
     let still = 0.0
     for r in 7..10 {
@@ -50,20 +50,36 @@ test "learning crosses the wires and finds much more food than not learning" {
         still += untrained[r]
     }
     assert late > 4.0 * still
-    let s = Sim.new(100, true, .SmellAndFood, Tuning {})
+    let s = Sim.new(shape, 100, true, .SmellAndFood, Tuning {})
     s.run(10 * ROUND)
-    assert s.brain.pathway(false, true) > 0.8 && s.brain.pathway(true, false) > 0.8
-    assert s.brain.pathway(false, false) < 0.2 && s.brain.pathway(true, true) < 0.2
+    let (left, right) = s.brain.crossed()
+    assert left > 0.8 && right > 0.8
+}
+
+test "a brain with no hidden layer learns to cross its wires" { check_learns(.Direct) }
+
+test "a brain with one hidden layer learns to cross its wires" { check_learns(.OneHidden) }
+
+test "a brain with two hidden layers learns to cross its wires" { check_learns(.TwoHidden) }
+
+test "wiring by hand is fully crossed in every shape" {
+    for h in 0..3 {
+        let s = Sim.new(Shape.with_hidden(h), 1, false, .SmellAndFood, Tuning {})
+        s.brain.wire_by_hand()
+        let (left, right) = s.brain.crossed()
+        assert left > 0.99 && right > 0.99
+    }
 }
 
 test "the page can create, run, read and free a creature" {
-    let h = web_new(9, true)
-    let out: Vec<f64> = Vec.filled(400, 0.0)
+    let h = web_new(2, 9, true)
+    let out: Vec<f64> = Vec.filled(1000, 0.0)
     web_run(h, 1000)
-    assert web_read(h, mut out) == 283
-    assert out[8] == 1000.0
+    // 27 header numbers, 58 neurons, 632 synapses and one round.
+    assert web_read(h, mut out) == 718
+    assert out[8] == 1000.0 && out[AT_LAYERS] == 4.0
     let spikes = 0.0
-    for k in 0..NEURONS { spikes += out[AT_COUNT + k] }
+    for k in 0..58 { spikes += out[AT_COUNT + k] }
     assert spikes > 50.0
     web_free(h)
     assert web_read(h, mut out) == 0

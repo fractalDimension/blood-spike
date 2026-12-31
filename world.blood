@@ -43,7 +43,7 @@ pub struct Sim {
     pub rounds: Vec<u64>
 }
 
-pub fn Sim.new(seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning) -> Sim {
+pub fn Sim.new(shape: Shape, seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning) -> Sim {
     let rng = std.rand.seeded(seed)
     let food_rng = std.rand.seeded(seed + 1_000_003)
     let food_x: Vec<f64> = []
@@ -52,7 +52,7 @@ pub fn Sim.new(seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning)
         food_x.push(food_rng.range_f64(8.0, SIZE - 8.0))
         food_y.push(food_rng.range_f64(8.0, SIZE - 8.0))
     }
-    let brain = Brain.new(move tuning, mut rng)
+    let brain = Brain.new(shape, move tuning, mut rng)
     let s = Sim {
         brain, rng, food_rng, learning, teacher, food_x, food_y
         swapped: false
@@ -101,7 +101,7 @@ pub fn Sim.step(mut s: Sim) {
     s.smell_left = 0.5 + lean
     s.smell_right = 0.5 - lean
 
-    s.brain.step(s.smell_left, s.smell_right, mut s.rng)
+    s.brain.step(s.smell_left, s.smell_right, s.learning, mut s.rng)
 
     // Two wheels: the faster right wheel turns the creature left, and the other way round.
     let left = s.brain.motor_left
