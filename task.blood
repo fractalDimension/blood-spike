@@ -1,0 +1,92 @@
+/// What the creature has to do, and the brain that goes with it.
+namespace spike
+
+@derive(Copy, Eq)
+pub enum Task {
+    /// Food is always good.
+    Food
+    /// Food is good when hungry and makes it sick when full. Poison is always bad.
+    Hunger
+}
+
+/// Groups of sense neurons: left food and right food, and for `Hunger` also left poison, right
+/// poison, hungry and full.
+pub fn Task.senses(t: Task) -> u64 {
+    match t {
+        .Food => 2
+        .Hunger => 6
+    }
+}
+
+/// How many neurons each layer has, from senses to motors. More than two hidden layers counts as two.
+pub fn Task.sizes(t: Task, hidden: u64) -> Vec<u64> {
+    match t {
+        .Food => match hidden {
+            0 => [20, 10]
+            1 => [20, 16, 10]
+            _ => [20, 16, 12, 10]
+        }
+        .Hunger => match hidden {
+            0 => [48, 10]
+            1 => [48, 36, 10]
+            _ => [48, 36, 18, 10]
+        }
+    }
+}
+
+/// `Hunger` needs neurons that fire only for a combination, such as food on the left and hungry.
+/// So hidden neurons start further from their threshold, and their inputs count for more.
+pub fn Task.tuning(t: Task) -> Tuning {
+    match t {
+        .Food => Tuning {}
+        .Hunger => Tuning {
+            hidden_bias: 0.0, hidden_gain: 0.8, hidden_inhibition: 0.2, spread: 0.5
+            gain: 0.4, rate: 0.015, tau_eligibility: 0.8, deep_free: 0.0
+        }
+    }
+}
+
+/// Sets an answer by hand, to show about how well this body can do.
+pub fn Brain.wire_by_hand(mut b: Brain, t: Task) {
+    let last = b.sizes.len() - 2
+    for l in 0..last + 1 {
+        let wide = b.sizes[l + 1]
+        for i in 0..b.sizes[l] {
+            for j in 0..wide {
+                // The left motor turns the creature right, so the last step crosses over.
+                let right = if l == last { j < MOTOR } else { turns_right(b, t, l + 1, j) }
+                let on = if t == .Hunger && l == 0 {
+                    combines(i * 6 / b.sizes[0], j * 6 / wide, last > 0, right)
+                } else {
+                    turns_right(b, t, l, i) == right
+                }
+                b.w[b.offset[l] + i * wide + j] = if on { 1.0 } else { 0.0 }
+            }
+        }
+    }
+}
+
+/// Which way neuron `i` of layer `l` should turn the creature: true for right.
+priv fn turns_right(b: Brain, t: Task, l: u64, i: u64) -> bool {
+    if t == .Hunger && l == 1 {
+        let kind = i * 6 / b.sizes[1]
+        return kind == 1 || kind == 2 || kind == 4
+    }
+    i * 2 >= b.sizes[l]
+}
+
+/// For `Hunger`: whether a sense feeds one of six kinds of hidden neuron, which are food left or
+/// right while hungry, the same while full, and poison left or right.
+priv fn combines(sense: u64, kind: u64, hidden: bool, right: bool) -> bool {
+    // With no hidden layer nothing can combine food with hunger. The best it can do is always go
+    // for food and always avoid poison.
+    if !hidden { return if right { sense == 1 || sense == 2 } else { sense == 0 || sense == 3 } }
+    match kind {
+        0 => sense == 0 || sense == 4
+        1 => sense == 1 || sense == 4
+        2 => sense == 0 || sense == 5
+        3 => sense == 1 || sense == 5
+        4 => sense == 2 || sense >= 4
+        _ => sense == 3 || sense >= 4
+    }
+}
