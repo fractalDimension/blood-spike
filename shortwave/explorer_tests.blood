@@ -1,0 +1,110 @@
+namespace explorer
+
+const COAST: Spot = Spot { lat: 37.0, lon: -121.0 }
+
+/// Signal on a band from `town` to the US West Coast on 5 January, with an average sun.
+priv fn arrives(town: Spot, utc: f64, band: u64) -> f64 {
+    let r = Route.new(town, COAST)
+    let w = Weather { sunspots: 67.0 }
+    r.snr(r.sky(w, utc, 4.0), w, band)
+}
+
+test "every town belongs to a region, and every region has a town" {
+    let n: Vec<u64> = Vec.filled(REGIONS, 0)
+    for t in 0..TOWNS.len() / 3 { n[region_of(t)] += 1 }
+    for r in 0..REGIONS { assert n[r] > 0 }
+}
+
+test "distance and bearing follow the great circle" {
+    let r = Route.new(Spot { lat: 36.0, lon: 140.0 }, COAST)
+    assert r.km > 8300.0 && r.km < 8500.0 && r.hops == 3
+    assert r.bearing > -60.0 && r.bearing < -50.0
+    let m = between(Spot { lat: 0.0, lon: 0.0 }, Spot { lat: 0.0, lon: 90.0 }, 0.5)
+    assert std.f64.abs(m.lon - 45.0) < 0.001 && std.f64.abs(m.lat) < 0.001
+}
+
+test "the F2 layer charges by day, drains at night and lies dead in the polar night" {
+    let s = Spot { lat: 40.0, lon: 0.0 }
+    assert charge(s, 12.0, 80.0) > 0.5
+    assert charge(s, 4.0, 80.0) < 0.1
+    assert charge(Spot { lat: 85.0, lon: 0.0 }, 12.0, 355.0) == 0.0
+    for h in 0..96 {
+        let c = charge(s, h.to_f64() / 4.0, 172.0)
+        assert c >= 0.0 && c <= 1.0
+    }
+}
+
+test "low bands carry far at night and high bands by day" {
+    let ohio = Spot { lat: 40.0, lon: -83.0 }
+    // 08 UTC is midnight on the West Coast, and 20 UTC is noon.
+    assert arrives(ohio, 8.0, 1) > DECODES && arrives(ohio, 8.0, 4) < DECODES
+    assert arrives(ohio, 20.0, 4) > DECODES && arrives(ohio, 20.0, 0) < DECODES
+    let japan = Spot { lat: 36.0, lon: 140.0 }
+    assert arrives(japan, 11.0, 1) > DECODES && arrives(japan, 23.0, 4) > DECODES
+    assert arrives(japan, 11.0, 4) < DECODES && arrives(japan, 23.0, 1) < DECODES
+}
+
+test "an active sun opens 10 metres" {
+    let r = Route.new(Spot { lat: 40.0, lon: -83.0 }, COAST)
+    let quiet = Weather { sunspots: 10.0 }
+    let active = Weather { sunspots: 150.0 }
+    assert r.snr(r.sky(active, 20.0, 80.0), active, 5) > r.snr(r.sky(quiet, 20.0, 80.0), quiet, 5) + 10.0
+}
+
+test "the same seed gives the same life" {
+    let a = Sim.new(0, 7, 67.0, true, .Score, Tuning {})
+    let b = Sim.new(0, 7, 67.0, true, .Score, Tuning {})
+    for _ in 0..100 {
+        a.look()
+        b.look()
+    }
+    assert a.brain.w == b.brain.w && a.brain.wr == b.brain.wr && a.score == b.score
+}
+
+test "with learning off the synapses never change, and with it on they stay in bounds" {
+    let still = Sim.new(0, 5, 67.0, false, .Score, Tuning {})
+    let before = still.brain.w.clone()
+    for _ in 0..100 { still.look() }
+    assert still.brain.w == before
+    let s = Sim.new(0, 5, 67.0, true, .Score, Tuning {})
+    for _ in 0..500 { s.look() }
+    assert s.brain.w != before
+    for w in s.brain.w { assert w >= -1.0 && w <= 1.0 }
+    for w in s.brain.wr { assert w >= -1.0 && w <= 1.0 }
+}
+
+/// Twenty days on the US West Coast.
+test "it learns to beat the rule of thumb and to expect most regions it hears" {
+    let days = average("learner", 1, 20, 0, 67.0, 9)
+    let sum = Day {}
+    for d in 10..20 {
+        for p in 0..PLAYERS { sum.points[p] += days[d].points[p] }
+        sum.heard += days[d].heard
+        sum.hits += days[d].hits
+        sum.hoped += days[d].hoped
+    }
+    assert sum.points[BRAIN] > sum.points[RULE]
+    assert sum.points[BRAIN] > sum.points[RANDOM] * 1.2
+    assert sum.points[ORACLE] > sum.points[BRAIN]
+    assert sum.hits > 0.75 * sum.heard && sum.hits > 0.65 * sum.hoped
+    let idle = average("untrained", 1, 2, 0, 67.0, 9)
+    assert idle[1].hits < 0.05 * idle[1].heard
+}
+
+test "the page can create, run, read, move and free an explorer" {
+    let h = web_new(0, 9, 67.0)
+    let out: Vec<f64> = Vec.filled(2000, 0.0)
+    web_run(h, 100)
+    assert web_read(h, mut out) == (AT_DAYS + A_DAY).to_u32()
+    assert out[0] == 100.0 && out[1] == 1.0 && out[13] == 1.0
+    let spikes = 0.0
+    for k in 0..NEURONS { spikes += out[AT_SPIKES + k] }
+    assert spikes > 200.0
+    assert NEURONS == 200 && AT_TOWNS + TOWNS.len() / 3 == AT_DAYS
+    web_move(h, 3)
+    web_sun(h, 10.0)
+    assert web_read(h, mut out) > 0 && out[11] == -34.0 && out[10] == 10.0
+    assert web_towns(mut out) == TOWNS.len().to_u32()
+    web_free(h)
+    assert web_read(h, mut out) == 0
+}

@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Shortwave explorer</title>
+<meta name="claude:search" content="A live simulation of a wall map whose 200 spiking neurons learn which shortwave band to listen to and which parts of the world they will hear. Colored lights flash where ham radio stations are heard and pale glows show what the brain expects. Skip ahead 40 days, move the map to another country, change the sun or start a new brain. A wooden world map on a deep teal wall, a neural network and radio propagation demo.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1d4a4f;--deep:#143439;--ink:#f3f7f2;--soft:#b9d0cd;--line:#3b6a6d;--brain:#ffd9a0}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Alegreya Sans",system-ui,sans-serif;overflow-x:clip}
+main{max-width:1240px;margin:auto;padding:clamp(18px,3vw,34px) max(16px,3vw) 48px}
+h1{font-weight:800;font-size:clamp(34px,4.6vw,50px);line-height:1.05;margin:0 0 8px}
+h2{font-weight:800;font-size:22px;line-height:1.2;margin:0}p{margin:0;max-width:66ch}.soft{color:var(--soft)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 14px;margin:18px 0;align-items:center}
+button{font:700 16px "Alegreya Sans",system-ui,sans-serif;color:var(--ink);background:var(--deep);border:1px solid var(--soft);border-radius:8px;min-height:44px;padding:0 14px;cursor:pointer}
+button:hover{background:#0e272b}button:focus-visible{outline:3px solid var(--brain);outline-offset:2px}button:disabled{opacity:.6;cursor:default}
+button[aria-pressed=true],#skip{background:var(--ink);color:#12353a}
+.set{display:flex;align-items:center;flex-wrap:wrap}.set span{margin-right:8px}.set button{border-radius:0;margin-left:-1px}
+.set button:first-of-type{border-radius:8px 0 0 8px;margin:0}.set button:last-child{border-radius:0 8px 8px 0}
+canvas,svg{display:block;width:100%}
+#map{aspect-ratio:1.9;filter:drop-shadow(0 14px 18px #0b2225)}
+.now{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 24px;margin:18px 0 30px}
+.now b{display:block;font-weight:800;font-size:clamp(22px,2.6vw,30px);line-height:1.15;font-variant-numeric:tabular-nums}
+.key{display:flex;flex-wrap:wrap;gap:4px 20px;margin-top:12px;font-size:16px}.key i{display:inline-block;width:12px;height:12px;border-radius:6px;margin-right:7px;vertical-align:-1px}
+.two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:16px}
+section{background:var(--deep);border-radius:12px;padding:18px;display:flex;flex-direction:column;gap:10px}
+.head{display:flex;justify-content:space-between;align-items:baseline;gap:2px 14px;flex-wrap:wrap}
+#habit{height:260px}#cells{aspect-ratio:1.7}#habit,#chart{touch-action:pan-y}
+.chart{margin-top:16px}#chart{height:280px}svg text{font:15px "Alegreya Sans",system-ui,sans-serif;fill:var(--soft)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:#12353a;border-radius:6px;padding:6px 10px;font-size:15px;line-height:1.35;display:none;z-index:2;max-width:270px}
+.how{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:32px}.how p{margin-top:6px}
+summary{cursor:pointer;min-height:32px;color:var(--soft)}.scroll{max-height:240px;overflow:auto}
+table{border-collapse:collapse;font-size:15px}td,th{padding:4px 18px 4px 0;text-align:left;font-variant-numeric:tabular-nums}
+@media(max-width:820px){.how,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.now{grid-template-columns:repeat(2,minmax(0,1fr))}td,th{padding-right:12px}}
+</style></head><body><main>
+<h1>Shortwave explorer</h1>
+<p>A wall map that listens to ham radio. Every 15 minutes its 200 spiking neurons pick one band to try, and guess which parts of the world they will hear there. They start out knowing nothing. This is a simulation.</p>
+<div class="bar">
+<button id="play">Pause</button>
+<button id="skip">Skip ahead 40 days</button>
+<div class="set" role="group" aria-label="Speed" id="speeds"></div>
+<div class="set" role="group" aria-label="Where the map hangs" id="places"></div>
+<div class="set" role="group" aria-label="Sun activity" id="suns"></div>
+<button id="fresh">New brain</button>
+</div>
+<p id="error" role="alert"></p>
+<canvas id="map" role="img" aria-label="A wooden world map. Colored lights flash where stations are heard, pale glows show the regions the brain expects to hear, and six lights below show which band it listens to."></canvas>
+<div class="key"><span><i style="background:#fff0d2;box-shadow:0 0 8px #fff0d2"></i>Pale glow: the brain expects to hear this region</span><span><i style="background:#50beff;box-shadow:0 0 8px #50beff"></i>Colored flash: a station heard, in the color of the band</span><span><i style="background:#fff"></i>White dot: home</span></div>
+<div class="now" id="now"></div>
+<div class="two">
+<section><div class="head"><h2>When it listens where</h2><span class="soft">recent choices, by hour at home</span></div>
+<svg id="habit" role="img" aria-label="How often the brain chose each band at each hour of the day, with the ideal band outlined"></svg>
+<p class="soft">Brighter means chosen more often. Outlines mark the band that would have scored best.</p></section>
+<section><div class="head"><h2>The 200 neurons</h2><span class="soft">latest thought</span></div>
+<canvas id="cells" role="img" aria-label="The 200 neurons in their groups, brighter the more they fired in the latest thought"></canvas></section>
+</div>
+<section class="chart"><div class="head"><h2>Daily score</h2><span class="soft">as a share of the ideal. Far regions, and ones not just heard, score more</span></div>
+<svg id="chart" role="img" aria-label="Points scored each day by the brain, the forecast, the rule of thumb and random choice, as a percentage of the ideal"></svg>
+<details><summary>Show as a table</summary><div class="scroll"><table><thead><tr><th>Day</th><th>Brain</th><th>Forecast</th><th>Rule</th><th>Random</th><th>Ideal</th></tr></thead><tbody id="rows"></tbody></table></div></details></section>
+<div class="how">
+<div><h2>Why it has to choose</h2><p>Shortwave signals bounce off the upper atmosphere, which the sun charges by day. High bands like 15 m need that charge. Low bands like 40 m are absorbed by daylight and carry far at night. So where you can hear changes by the hour, the season and the sun.</p></div>
+<div><h2>How it learns</h2><p>One group of neurons settles on a band. Dopamine then reports whether the band scored better than expected, and strengthens or weakens the connections behind the choice. Each of the 32 region neurons also finds out whether its region was heard, and adjusts its own connections.</p></div>
+<div><h2>What it's up against</h2><p>The forecast is calculated from average conditions, and knows the distances, the sun and when operators are awake. The rule of thumb is 20 m by day and 40 m at night. Neither knows about this home's evening noise or its wire's blind spots. The ideal knows everything. Signals follow standard radio formulas. The storms, operators and household noise are guesses.</p></div>
+</div>
+</main><div id="tip"></div>
+<script>
+{
+const WASM="__EXPLORER_WASM__";
+const LAND="000001699000ffff00000000e007fc018000 000003c4b6803fff0000000200fffb608000 8040007c6fe01ffe000010061bfffff7f800 87ffffc43a381ff80001fe45ebffffffffff f7fffffffc3a1f83c007fcffffffffffffff 11fffffff11c1f00001f7ffffffffffffffe 03efffffc0700600003e7ffffffffffffc78 00407fffe07e0000022e7fffffffffff8080 00801ffff87f00000214fffffffffffe0380 00000ffffeffc0000d3fffffffffffff0300 000007ffffff4000037fffffffffffff0000 000003fffff4e00003ffffffffffffff0000 000003fffffd000000fff5fffffffffe0000 000003fffff0000005ebe0fffffffffc4000 000003ffffe000000f02effffffffff08000 000001ffffc000000f029ffffffffe208000 000001ffffc0000000f003ffffffff130000 0000007fff00000007f003ffffffff080000 0000005ffe0000000ffeebffffffff800000 0000003fc10000001fffffefffffff800000 0000000f810000003ffffdfbffffff000000 00000007800000003ffffdff1ffffe800000 00000003884000007ffffeff0fe7e0000000 00000001d83c00003ffffe7e07c3d0800000 00000000700000007fffff780701e0800000 000000000e0000007fffffe00301f0400000 00000000023800003fffff90030160000000 00000000017f00001ffffff0008100200000 00000000007f80000fbffff0000082000000 00000000007ff000000fffe0000186000000 0000000000fff000000fffc000008f800000 0000000000fffc00000fff800000ce840000 0000000000ffff80000fff0000004003c000 0000000000ffffc00007ff0000002001e000 00000000007fffc00007ff00000000008000 00000000007fff800007ff00000000000000 00000000007fff000007ff100000000c0000 00000000001fff000007ff300000007ec000 00000000000fff000007fc300000007fe000 00000000000fff000007fc60000003fff020 00000000000ffc000003fc60000007fff800 00000000000ff8000003f800000003fff800 00000000001ff0000001f800000003fff800 00000000001fe0000001f000000003fff800 00000000001fe0000001800000000303f000 00000000001f80000000000000000000f000 00000000001e000000000000000000002002 00000000003c000000000000000000002004 00000000001c000000000000000000000018 000000000038000000000000000000000010 000000000038000000000000000000000000 000000000030800000000000000000000000 000000000008000000000000000000000000".split(' ');
+const HOPES=16,SPIKES=48,HABIT=248,IDEAL=392,TOWNS=536,DAYS=683,ROW=8,SLOTS=40000,R=32,N=147;
+const BANDS=['80 m','40 m','30 m','20 m','15 m','10 m'],COL=['255,95,85','255,155,55','250,220,90','105,230,130','80,190,255','200,145,255'];
+const NAMES=['US Northeast','US Midwest','US South','Florida and Caribbean','US Rockies','US Pacific coast','Eastern Canada','Western Canada','Alaska','Hawaii','Mexico and Central America','Northern South America','Brazil','Argentina and Chile','Britain, France and Benelux','Spain and Portugal','Central Europe','Italy and the Balkans','Nordic countries','Western Russia and Ukraine','Siberia','Middle East','Tropical Africa','Southern Africa','India','China','Japan and Korea','Southeast Asia','Western Australia','Eastern Australia','New Zealand','Pacific islands'];
+const $=i=>document.getElementById(i),calm=matchMedia('(prefers-reduced-motion: reduce)').matches,font=(s,w=500)=>`${w} ${s}px "Alegreya Sans",system-ui,sans-serif`;
+let e,buf,h=0,a,towns=[],centre=[],land=[],speed=24,playing=!calm,place=0,sun=67,seed=1,marks=[],owed=0,last=0,looked=-1,drawn='',skipping=0;
+const glow=new Float64Array(N),wait=new Float64Array(N).fill(-1),tint=new Uint8Array(N),lit=new Float64Array(R),cells=new Float64Array(200);
+const SPEEDS=[[120,'Slow'],[24,'Medium'],[4,'Fast']],PLACES=[[0,'US West Coast'],[1,'US East Coast'],[2,'England'],[3,'Sydney']],SUNS=[[10,'Quiet'],[67,'Today'],[150,'Active']];
+const fill=(id,name,list)=>$(id).innerHTML=`<span>${name}</span>`+list.map(([v,t])=>`<button data-v="${v}">${t}</button>`).join('');
+fill('speeds','Speed',SPEEDS);fill('places','Home',PLACES);fill('suns','Sun',SUNS);
+
+function read(){const n=e.explorer_read(h,buf,SLOTS);a=new Float64Array(e.memory.buffer,buf,n).slice()}
+function start(){if(h)e.explorer_free(h);h=e.explorer_new(place,seed,sun);marks=[];drawn='';owed=0;skipping=0;looked=-1;glow.fill(0);wait.fill(-1);lit.fill(0);e.explorer_run(h,1);read();labels()}
+function labels(){
+  $('play').textContent=playing?'Pause':'Play';
+  const on=(id,v)=>{for(const b of $(id).querySelectorAll('button'))b.setAttribute('aria-pressed',+b.dataset.v===v)};
+  on('speeds',speed);on('places',place);on('suns',sun);$('skip').disabled=skipping>0;
+  $('skip').textContent=skipping>0?`Skipping, ${Math.ceil(skipping/96)} days left`:'Skip ahead 40 days';
+}
+function fit(cv){const d=devicePixelRatio||1,w=cv.clientWidth,H=cv.clientHeight;if(cv.width!==Math.round(w*d)||cv.height!==Math.round(H*d)){cv.width=Math.round(w*d);cv.height=Math.round(H*d)}
+  const g=cv.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,H);return[g,w,H]}
+const PX=.055,TOP=.052,X=(o,w)=>w*(PX+(o+180)/360*(1-2*PX)),Y=(l,w)=>w*(TOP+(78-l)/134*.355);
+function light(g,x,y,r,c,q){const s=g.createRadialGradient(x,y,0,x,y,r*5);s.addColorStop(0,`rgba(${c},${.75*q})`);s.addColorStop(1,`rgba(${c},0)`);g.fillStyle=s;g.beginPath();g.arc(x,y,r*5,0,7);g.fill();g.fillStyle=`rgba(${c},${q})`;g.beginPath();g.arc(x,y,r,0,7);g.fill()}
+let wood,woodKey='';
+function board(w,H,d){ // the walnut frame, drawn once per size
+  if(woodKey===w+'|'+d)return wood;woodKey=w+'|'+d;wood=document.createElement('canvas');wood.width=w*d;wood.height=H*d;const g=wood.getContext('2d');g.scale(d,d);
+  g.beginPath();g.roundRect(0,0,w,H,w*.016);g.clip();const s=g.createLinearGradient(0,0,0,H);s.addColorStop(0,'#94633b');s.addColorStop(1,'#66401f');g.fillStyle=s;g.fillRect(0,0,w,H);
+  let q=7;const rnd=()=>(q=q*16807%2147483647)/2147483647;
+  for(let i=0;i<70;i++){const y=rnd()*H,b=(rnd()-.5)*H*.05;g.strokeStyle=`rgba(${rnd()<.5?'50,25,8':'205,150,100'},${.05+.12*rnd()})`;g.lineWidth=.5+rnd()*1.6;g.beginPath();g.moveTo(0,y);g.bezierCurveTo(w*.3,y+b,w*.7,y-b,w,y+b*.4);g.stroke()}
+  g.fillStyle='rgba(255,225,185,.35)';g.fillRect(0,0,w,1.5);g.fillStyle='rgba(25,10,0,.4)';g.fillRect(0,H-2,w,2);
+  g.fillStyle='#14110f';g.beginPath();g.roundRect(w*.022,w*.022,w*.956,w*.41,w*.008);g.fill();
+  return wood;
+}
+function drawMap(){
+  const[g,w,H]=fit($('map')),d=devicePixelRatio||1;g.drawImage(board(w,H,d),0,0,w,H);
+  const r=w*.0025;
+  for(const[la,lo,i]of land){const p=i<0?0:lit[i];g.fillStyle=`rgb(${88+155*p},${76+146*p},${65+122*p})`;g.beginPath();g.arc(X(lo,w),Y(la,w),r,0,7);g.fill()}
+  g.globalCompositeOperation='lighter';
+  centre.forEach(([la,lo],i)=>{if(lit[i]<.03)return;const x=X(lo,w),y=Y(la,w),z=w*.045,s=g.createRadialGradient(x,y,0,x,y,z);s.addColorStop(0,`rgba(255,235,200,${.3*lit[i]})`);s.addColorStop(1,'rgba(255,235,200,0)');g.fillStyle=s;g.fillRect(x-z,y-z,2*z,2*z)});
+  towns.forEach(([la,lo],t)=>{if(glow[t]>.02)light(g,X(lo,w),Y(la,w),w*.0044,COL[tint[t]],glow[t])});
+  light(g,X(a[12],w),Y(a[11],w),w*.0036,'255,255,255',.9);g.globalCompositeOperation='source-over';
+  const s=Math.max(13,w*.0165);g.textAlign='center';g.textBaseline='middle';
+  BANDS.forEach((b,i)=>{const x=w*(.09+.82*(i+.5)/6),y=w*.463,on=i===a[3];g.fillStyle='#2a1a0e';g.beginPath();g.arc(x,y,w*.0125,0,7);g.fill();
+    if(on)light(g,x,y,w*.0085,COL[i],1);else{g.fillStyle='#5b4a3c';g.beginPath();g.arc(x,y,w*.0085,0,7);g.fill()}
+    g.font=font(s,on?800:500);g.fillStyle=on?'#fff':'#f3dcc3';g.fillText(b,x,w*.463+w*.0125+s*.75)});
+}
+const GROUPS=[['Clock',0,12,'255,255,255'],['Echo: heard lately',12,32,'130,215,205'],['Band choice',44,30,''],['Inhibition',74,8,'225,120,110'],['Clock meets band',82,72,''],['Regions expected',154,32,'255,232,190'],['Expected score',186,14,'245,210,90']];
+function drawCells(){
+  const[g,w,H]=fit($('cells')),cols=36,p=w/cols,s=14;g.font=font(s);g.textBaseline='alphabetic';g.textAlign='left';
+  const rows=[[0],[1],[2],[4],[5],[3,6]],full=rows.reduce((n,q)=>n+Math.ceil(GROUPS[q[0]][2]/cols),0),gap=(H-full*p-rows.length*(s+2))/rows.length;let y=0;
+  for(const q of rows){let c0=0;for(const n of q){const[name,at,k,c]=GROUPS[n];g.fillStyle='#b9d0cd';g.fillText(name,c0*p,y+s-1);
+      for(let i=0;i<k;i++){g.fillStyle=`rgba(${c||COL[n===2?Math.floor(i/5):i%6]},${.13+.87*cells[at+i]})`;g.beginPath();g.arc((c0+i%cols+.5)*p,y+s+5+(Math.floor(i/cols)+.5)*p,p*.38,0,7);g.fill()}
+      c0+=Math.max(k,8)+8}y+=s+2+Math.ceil(GROUPS[q[0]][2]/cols)*p+Math.max(gap,2)}
+}
+const homeHour=u=>((u+Math.round(a[12]/15))%24+24)%24,clock=x=>{const q=Math.floor(x);return`${q%12||12} ${q<12?'AM':'PM'}`};
+function drawHabit(){
+  const v=$('habit'),W=v.clientWidth,H=260,l=44,b=26,cw=(W-l)/24,ch=(H-b)/6;let o='',over='';
+  for(let u=0;u<24;u++){const x=l+homeHour(u)*cw;let sum=0,top=0;for(let i=0;i<6;i++){sum+=a[HABIT+u*6+i];if(a[IDEAL+u*6+i]>a[IDEAL+u*6+top])top=i}
+    for(let i=0;i<6;i++){const y=(5-i)*ch,q=sum?a[HABIT+u*6+i]/sum:0;o+=`<rect x="${x+1}" y="${y+1}" width="${cw-2}" height="${ch-2}" rx="3" fill="rgba(${COL[i]},${.07+.93*q})"/>`;
+      if(sum&&i===top)over+=`<rect x="${x+1.5}" y="${y+1.5}" width="${cw-3}" height="${ch-3}" rx="3" fill="none" stroke="#fff" stroke-width="2"/>`}}
+  BANDS.forEach((t,i)=>o+=`<text x="${l-8}" y="${(5.5-i)*ch+5}" text-anchor="end">${t}</text>`);
+  [0,6,12,18].forEach(t=>over+=`<text x="${l+t*cw+2}" y="${H-6}">${['Midnight','6 AM','Noon','6 PM'][t/6]}</text>`);
+  v.innerHTML=o+over;
+  v.onpointermove=ev=>{const q=v.getBoundingClientRect(),c=Math.floor((ev.clientX-q.left-l)/cw),i=5-Math.floor((ev.clientY-q.top)/ch);if(c<0||c>23||i<0||i>5){$('tip').style.display='none';return}
+    let u=0;while(homeHour(u)!==c)u++;let s=0,k=0;for(let j=0;j<6;j++){s+=a[HABIT+u*6+j];k+=a[IDEAL+u*6+j]}
+    tip(ev,s?`${clock(c)}, ${BANDS[i]}: chosen ${Math.round(100*a[HABIT+u*6+i]/s)}% of the time, ideal ${Math.round(100*a[IDEAL+u*6+i]/k)}%`:`${clock(c)}: not reached yet`)};
+  v.onpointerleave=()=>$('tip').style.display='none';
+}
+function tip(ev,t){const T=$('tip');T.textContent=t;T.style.display='block';T.style.left=Math.max(8,Math.min(ev.clientX+12,innerWidth-T.offsetWidth-8))+'px';T.style.top=Math.max(8,ev.clientY-T.offsetHeight-12)+'px'}
+$('map').onpointermove=ev=>{const q=$('map').getBoundingClientRect(),w=q.width,x=ev.clientX-q.left,y=ev.clientY-q.top;let m=w*.04,b=-1;centre.forEach(([la,lo],i)=>{const d=Math.hypot(X(lo,w)-x,Y(la,w)-y);if(d<m){m=d;b=i}});
+  if(b<0){$('tip').style.display='none';return}const n=towns.reduce((s,t,i)=>s+(t[2]===b&&a[TOWNS+i]?1:0),0);
+  tip(ev,`${NAMES[b]}: ${Math.round(a[HOPES+b]*100)}% expected on ${BANDS[a[3]]}, ${n?'heard':'not heard'} in the latest look`)};
+$('map').onpointerleave=()=>$('tip').style.display='none';
+function chart(){
+  const v=$('chart'),W=v.clientWidth,D=a[13],key=D+'|'+W+'|'+marks.length;if(key===drawn||!W)return;drawn=key;
+  const day=(d,k)=>a[DAYS+ROW*d+k],S=[0,1,2,7].map(k=>Array.from({length:D},(_,d)=>100*day(d,k)/day(d,3))),H=280,l=46,r=110,t=12,b=30,n=Math.max(20,D),lo=60,hi=104;
+  const x=i=>l+(W-l-r)*(i+.5)/n,y=q=>H-b-(H-t-b)*(Math.max(q,lo)-lo)/(hi-lo),C=['#ffd9a0','#7fd0e8','#e58f86','#8fb0ac'];let o='';
+  for(let q=60;q<=100;q+=10)o+=`<line x1="${l}" x2="${W-r}" y1="${y(q)}" y2="${y(q)}" stroke="${q===100?'#b9d0cd':'#2b555a'}"/><text x="${l-8}" y="${y(q)+5}" text-anchor="end">${q}%</text>`;
+  o+=`<text x="${W-r+10}" y="${y(100)-6}">Ideal</text>`;
+  const step=[1,2,5,10,20,50,100].find(q=>n/q<=Math.max(3,(W-l-r)/70))||200;for(let i=step;i<=n;i+=step)o+=`<text x="${x(i-1)}" y="${H-8}" text-anchor="middle">${i===step?'Day ':''}${i}</text>`;
+  marks.forEach((m,j)=>{const q=l+(W-l-r)*Math.min(m.at/n,1);o+=`<line x1="${q}" x2="${q}" y1="${t}" y2="${H-b}" stroke="#f3f7f2" stroke-dasharray="3 3"/><text x="${q+5}" y="${H-b-8-17*(j%4)}">${m.text}</text>`});
+  if(!D)o+=`<text x="${(W-r+l)/2}" y="${y(75)}" text-anchor="middle">The first score arrives at the end of day 1</text>`;
+  else{const ends=[3,2,1,0].map(k=>{o+=`<polyline points="${S[k].map((q,i)=>x(i)+','+y(q)).join(' ')}" fill="none" stroke="${C[k]}" stroke-width="${k?2:3}" stroke-linejoin="round"/><circle cx="${x(D-1)}" cy="${y(S[k][D-1])}" r="4" fill="${C[k]}"/>`;return{t:['Brain','Forecast','Rule of thumb','Random'][k],y:y(S[k][D-1]),c:C[k]}}).sort((p,q)=>p.y-q.y);
+    ends[0].y=Math.max(ends[0].y,y(100)+11);for(let i=1;i<4;i++)ends[i].y=Math.max(ends[i].y,ends[i-1].y+17);for(const q of ends)o+=`<text x="${x(D-1)+10}" y="${q.y+5}" style="fill:${q.c}">${q.t}</text>`}
+  v.innerHTML=o;
+  v.onpointermove=ev=>{const i=Math.floor((ev.clientX-v.getBoundingClientRect().left-l)/(W-l-r)*n);if(i<0||i>=D){$('tip').style.display='none';return}
+    tip(ev,`Day ${i+1}: brain ${S[0][i].toFixed(0)}%, forecast ${S[1][i].toFixed(0)}%, rule of thumb ${S[2][i].toFixed(0)}%, random ${S[3][i].toFixed(0)}% of the ideal`)};
+  v.onpointerleave=()=>$('tip').style.display='none';
+  $('rows').innerHTML=Array.from({length:D},(_,d)=>`<tr><td>${d+1}</td>${[0,1,2,7,3].map(k=>`<td>${day(d,k).toFixed(0)}</td>`).join('')}</tr>`).join('');
+}
+function text(){
+  const D=a[13],t=((a[1]+a[12]/15)%24+24)%24,m=t%1*60,when=new Date(Date.UTC(2027,0,1)+(a[0]-1)*9e5+a[12]/15*36e5);
+  const k=D?DAYS+ROW*(D-1):0,H=k?a[k+4]:a[14],Q=k?a[k+5]:a[15];
+  const stormy=a[8]>.2?'magnetic storm':a[9]<.9?'poor conditions':a[9]>1.1?'good conditions':'normal conditions';
+  $('now').innerHTML=[[`${Math.floor(t)%12||12}:${String(Math.floor(m/15)*15).padStart(2,'0')} ${t<12?'AM':'PM'}`,`${when.toLocaleDateString('en-US',{month:'long',day:'numeric',timeZone:'UTC'})}, ${stormy}`],[BANDS[a[3]],`${towns.filter((_,i)=>a[TOWNS+i]).length} towns heard`],[a[4].toFixed(1)+' points',`it expected ${a[5].toFixed(1)}`],[Math.round(100*Q/Math.max(H,1))+'% foreseen',k?`of regions heard yesterday. ${Math.round(100*a[k+5]/Math.max(a[k+6],1))}% of its guesses were right`:'of the regions heard so far']].map(([b,s])=>`<div><b>${b}</b><span class="soft">${s}</span></div>`).join('');
+}
+function news(){ // a new look: queue its flashes and refresh what changes once a look
+  if(a[0]===looked)return;looked=a[0];const span=speed/96*.7;
+  for(let t=0;t<N;t++)if(a[TOWNS+t]){wait[t]=skipping||calm?0:Math.random()*span;tint[t]=a[3]}
+  for(let k=0;k<200;k++)cells[k]=Math.min(1,a[SPIKES+k]/(k<74?14:k<82?20:k<154?12:k<186?14:16));
+  text();drawHabit();drawCells();chart();
+}
+function draw(s){
+  for(let t=0;t<N;t++){glow[t]*=Math.exp(-s*(speed>50?1.2:speed>10?2:5));if(wait[t]>=0&&(wait[t]-=s)<=0){glow[t]=1;wait[t]=-1}}
+  for(let i=0;i<R;i++)lit[i]+=(a[HOPES+i]*.85-lit[i])*Math.min(1,s*(speed>10?5:12));
+  drawMap();
+}
+function frame(now){
+  const s=Math.min(.1,(now-last)/1000);last=now;
+  try{
+    if(skipping>0){const t0=performance.now();while(skipping>0&&performance.now()-t0<40){const n=Math.min(8,skipping);e.explorer_run(h,n);skipping-=n}read();labels();news()}
+    else if(playing){owed+=s*96/speed;const t0=performance.now();while(owed>=1){e.explorer_run(h,1);owed--;if(performance.now()-t0>20){owed=Math.min(owed,1);break}}read();news()}
+    draw(s);
+  }catch(x){fail(x);return}
+  requestAnimationFrame(frame);
+}
+function fail(x){$('error').textContent='The simulation could not run in this browser: '+x.message}
+const pick=(id,f)=>$(id).onclick=ev=>{const b=ev.target.closest('button');if(b)f(+b.dataset.v)};
+const redraw=()=>{looked=-1;drawn='';read();news()},mark=t=>{marks.push({at:a[0]/96,text:t});labels();redraw()};
+$('play').onclick=()=>{playing=!playing;labels()};
+$('skip').onclick=()=>{skipping=3840;labels()};
+pick('speeds',v=>{speed=v;owed=0;labels()});
+pick('places',v=>{if(v===place)return;place=v;e.explorer_move(h,v);mark('Moved')});
+pick('suns',v=>{if(v===sun)return;sun=v;e.explorer_sun(h,v);mark('Sun changed')});
+$('fresh').onclick=()=>{seed=1+Math.floor(Math.random()*1e6);start();redraw()};
+const ro=new ResizeObserver(()=>{if(a){drawn='';drawHabit();drawCells();chart();drawMap()}});
+(async()=>{
+  const m=await WebAssembly.instantiate(Uint8Array.from(atob(WASM),c=>c.charCodeAt(0)),{});
+  e=m.instance.exports;e.__wasm_call_ctors?.();buf=e.blood_alloc(8*SLOTS,16)>>>0;
+  const n=e.explorer_towns(buf,SLOTS),T=new Float64Array(e.memory.buffer,buf,n).slice();for(let i=0;i<n;i+=3)towns.push([T[i],T[i+1],T[i+2]]);
+  for(let r=0;r<R;r++){const q=towns.filter(t=>t[2]===r);let lo=q.map(t=>t[1]);if(Math.max(...lo)-Math.min(...lo)>180)lo=lo.map(x=>x<0?x+360:x);let c=lo.reduce((s,x)=>s+x,0)/q.length;if(c>180)c-=360;centre.push([q.reduce((s,t)=>s+t[0],0)/q.length,c])}
+  const near=(la,lo)=>{let d=14,b=-1;for(const t of towns){let o=Math.abs(t[1]-lo);o=Math.min(o,360-o);const q=Math.hypot(t[0]-la,o*Math.cos(la*Math.PI/180));if(q<d){d=q;b=t[2]}}return b};
+  LAND.forEach((row,j)=>[...row].forEach((c,k)=>{const v=parseInt(c,16);for(let i=0;i<4;i++)if(v>>(3-i)&1){const la=76-2.5*j,lo=-178.75+2.5*(4*k+i);land.push([la,lo,near(la,lo)])}}));
+  start();news();ro.observe($('map'));document.fonts?.ready.then(()=>{drawn='';redraw()});last=performance.now();requestAnimationFrame(frame);
+})().catch(fail);
+}
+</script></body></html>

@@ -1,0 +1,67 @@
+/// Runs explorers without a display and prints how they score.
+///
+///     explorer KIND [EXPLORERS] [DAYS] [PLACE] [SUNSPOTS] [SEED]
+namespace explorer
+
+const USAGE: str = "usage: explorer KIND [EXPLORERS] [DAYS] [PLACE] [SUNSPOTS] [SEED]\nkinds: learner, untrained, scrambled, moved\nplaces: 0 US West Coast, 1 US East Coast, 2 England, 3 Sydney\n"
+
+/// Daily averages over explorers that differ only in their seed and their weather.
+pub fn average(kind: str, explorers: u64, days: u64, place: u64, sunspots: f64, seed: u64) -> Vec<Day> {
+    let out: Vec<Day> = Vec.filled(days, Day {})
+    let n = explorers.to_f64()
+    for a in 0..explorers {
+        let teacher: Teacher = if kind == "scrambled" { .Scrambled } else { .Score }
+        let s = Sim.new(place, seed + a, sunspots, kind != "untrained", teacher, Tuning {})
+        for d in 0..days {
+            if kind == "moved" && d == days / 2 { s.move_to((place + 2) % 4) }
+            for _ in 0..LOOKS_A_DAY { s.look() }
+            let r = s.days[d]
+            for p in 0..PLAYERS { out[d].points[p] += r.points[p] / n }
+            out[d].heard += r.heard / n
+            out[d].hits += r.hits / n
+            out[d].hoped += r.hoped / n
+            out[d].error += r.error / n
+            out[d].usual += r.usual / n
+            out[d].perfect += r.perfect / n
+        }
+    }
+    out
+}
+
+priv fn tenth(x: f64) -> f64 { std.f64.round(x * 10.0) / 10.0 }
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.write_out(USAGE)?
+        return
+    }
+    let explorers = if args.len() > 1 { std.num.parse_u64(args[1])? } else { 4 }
+    let days = if args.len() > 2 { std.num.parse_u64(args[2])? } else { 60 }
+    let place = if args.len() > 3 { std.num.parse_u64(args[3])? } else { 0 }
+    let sunspots = if args.len() > 4 { std.num.parse_f64(args[4])? } else { 67.0 }
+    let seed = if args.len() > 5 { std.num.parse_u64(args[5])? } else { 100 }
+    let out = "days  brain forecast rule random oracle  heard/day  expected% right%  skill% possible%\n"
+    let all = average(args[0], explorers, days, place, sunspots, seed)
+    let span = std.num.max(days / 12, 1)
+    let d: u64 = 0
+    while d < days {
+        let sum = Day {}
+        let end = std.num.min(d + span, days)
+        for i in d..end {
+            for p in 0..PLAYERS { sum.points[p] += all[i].points[p] / (end - d).to_f64() }
+            sum.heard += all[i].heard
+            sum.hits += all[i].hits
+            sum.hoped += all[i].hoped
+            sum.error += all[i].error
+            sum.usual += all[i].usual
+            sum.perfect += all[i].perfect
+        }
+        out.push("${d + 1}-$end ")
+        for p in 0..PLAYERS { out.push(" ${tenth(sum.points[p])}") }
+        out.push("  ${tenth(sum.heard / (end - d).to_f64())}  ${tenth(100.0 * sum.hits / std.f64.max(sum.heard, 1.0))} ${tenth(100.0 * sum.hits / std.f64.max(sum.hoped, 1.0))}")
+        out.push("  ${tenth(100.0 - 100.0 * sum.error / sum.usual)} ${tenth(100.0 - 100.0 * sum.perfect / sum.usual)}\n")
+        d = end
+    }
+    std.sys.Stdio.write_out(out)?
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "explorer"
+    version: "0.1.0"
+    entry: "explorer.main"
+    ffi: Ffi { symbols: ["explorer_*"] }
+}
