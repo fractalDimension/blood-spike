@@ -4,12 +4,15 @@ namespace spike
 /// Where each part starts in the numbers `spike_read` writes. `viewer/index.html` uses the same.
 /// After the layer sizes come spike counts, weights and rounds, one after the other.
 pub const AT_FOOD: u64 = 16
-pub const AT_LAYERS: u64 = 22
-pub const AT_COUNT: u64 = 27
+pub const AT_POISON: u64 = 22
+pub const AT_LAYERS: u64 = 28
+pub const AT_COUNT: u64 = 33
 
+/// `task` is 0 for `Food` and 1 for `Hunger`.
 @export("spike_new")
-pub fn web_new(hidden_layers: u32, seed: u32, learning: bool) -> u64 {
-    std.hot.box_new<Sim>(Sim.new(Shape.with_hidden(hidden_layers.to_u64()), seed.to_u64(), learning, .SmellAndFood, Tuning {}))
+pub fn web_new(task: u32, hidden_layers: u32, seed: u32, learning: bool) -> u64 {
+    let t: Task = if task == 0 { .Food } else { .Hunger }
+    std.hot.box_new<Sim>(Sim.new(t, hidden_layers.to_u64(), seed.to_u64(), learning, .Progress, t.tuning()))
 }
 
 @export("spike_free")
@@ -40,21 +43,35 @@ pub fn web_read(handle: u64, mut out: [f64]) -> u32 {
     wrote.to_u32()
 }
 
+/// Writes what `Sim.reactions` says. It is slow, so the page asks only now and then.
+@export("spike_reactions")
+pub fn web_reactions(handle: u64, mut out: [f64]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<Sim>(handle) else { return 0 }
+    let found = s.reactions()
+    std.hot.box_put<Sim>(handle, move s)
+    if out.len() < found.len() { return 0 }
+    for i in 0..found.len() { out[i] = found[i] }
+    found.len().to_u32()
+}
+
 pub fn Sim.write(mut s: Sim, mut out: [f64]) -> u64 {
     let neurons = s.brain.v.len()
     let at_weight = AT_COUNT + neurons
     let at_rounds = at_weight + s.brain.w.len()
     if out.len() <= at_rounds { return 0 }
-    let (left, right) = s.brain.crossed()
     let head: [f64; 16] = [
-        s.x, s.y, s.heading, s.smell_left, s.smell_right, s.dopamine,
-        s.brain.motor_left, s.brain.motor_right, s.time.to_f64(), s.eaten.to_f64(),
-        left, right, s.rounds.len().to_f64(), s.smell, 0.0, 0.0,
+        s.x, s.y, s.heading, s.senses[0], s.senses[1], s.dopamine,
+        s.brain.motor_left, s.brain.motor_right, s.time.to_f64(), s.meals.to_f64(),
+        s.poisoned.to_f64(), s.overeaten.to_f64(), s.rounds.len().to_f64(), s.hunger, 0.0, 0.0,
     ]
     for i in 0..16 { out[i] = head[i] }
     for i in 0..PELLETS {
         out[AT_FOOD + 2 * i] = s.food_x[i]
         out[AT_FOOD + 2 * i + 1] = s.food_y[i]
+        if s.task == .Hunger {
+            out[AT_POISON + 2 * i] = s.poison_x[i]
+            out[AT_POISON + 2 * i + 1] = s.poison_y[i]
+        }
     }
     out[AT_LAYERS] = s.brain.sizes.len().to_f64()
     for l in 0..4 { out[AT_LAYERS + 1 + l] = if l < s.brain.sizes.len() { s.brain.sizes[l].to_f64() } else { 0.0 } }

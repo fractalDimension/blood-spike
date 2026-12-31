@@ -1,25 +1,29 @@
-/// The world: a walled square with food pellets that give off a smell, and one creature.
+/// The world: a walled square with pellets that give off a smell, and one creature.
 namespace spike
 
 pub const SIZE: f64 = 100.0
 pub const PELLETS: u64 = 3
 pub const REACH: f64 = 3.0
-pub const SMELL_RANGE: f64 = 25.0
+pub const FOOD_RANGE: f64 = 25.0
+pub const POISON_RANGE: f64 = 12.0
+/// Seconds after a meal until the creature is hungry again.
+pub const DIGEST: f64 = 5.0
 /// Milliseconds in one round of the score chart.
 pub const ROUND: u64 = 60_000
 
 /// What makes dopamine rise and fall.
 @derive(Copy, Eq)
 pub enum Teacher {
-    /// Smell getting stronger than expected, plus a burst on eating.
-    SmellAndFood
-    /// Only the burst on eating.
-    FoodOnly
+    /// Things getting better than expected, plus a burst for a good meal and a dip for a bad one.
+    Progress
+    /// Only the burst or dip on eating.
+    MealsOnly
     /// The same signal with a random sign, as a control: nothing useful can be learned.
     Scrambled
 }
 
 pub struct Sim {
+    pub task: Task
     pub brain: Brain
     pub rng: std.rand.Rng
     pub food_rng: std.rand.Rng
@@ -31,50 +35,112 @@ pub struct Sim {
     pub heading: f64
     pub food_x: Vec<f64>
     pub food_y: Vec<f64>
-    pub smell_left: f64
-    pub smell_right: f64
+    pub poison_x: Vec<f64>
+    pub poison_y: Vec<f64>
+    pub senses: Vec<f64>
+    /// 0 just after a meal, 1 when very hungry. It counts as hungry from a half up.
+    pub hunger: f64
     pub smell: f64
+    pub poison: f64
     pub expected: f64
     pub dopamine: f64
     pub burst: f64
     pub sign: f64
     pub time: u64
-    pub eaten: u64
-    pub rounds: Vec<u64>
+    pub meals: u64
+    pub poisoned: u64
+    pub overeaten: u64
+    /// Good meals minus bad ones in each round.
+    pub rounds: Vec<i64>
 }
 
-pub fn Sim.new(shape: Shape, seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning) -> Sim {
+pub fn Sim.new(task: Task, hidden: u64, seed: u64, learning: bool, teacher: Teacher, move tuning: Tuning) -> Sim {
     let rng = std.rand.seeded(seed)
     let food_rng = std.rand.seeded(seed + 1_000_003)
-    let food_x: Vec<f64> = []
-    let food_y: Vec<f64> = []
-    for _ in 0..PELLETS {
-        food_x.push(food_rng.range_f64(8.0, SIZE - 8.0))
-        food_y.push(food_rng.range_f64(8.0, SIZE - 8.0))
-    }
-    let brain = Brain.new(shape, move tuning, mut rng)
+    let brain = Brain.new(task.sizes(hidden), move tuning, mut rng)
     let s = Sim {
-        brain, rng, food_rng, learning, teacher, food_x, food_y
+        task, brain, rng, food_rng, learning, teacher
+        food_x: Vec.filled(PELLETS, 0.0), food_y: Vec.filled(PELLETS, 0.0)
+        poison_x: [], poison_y: []
         swapped: false
         x: SIZE / 2.0, y: SIZE / 2.0, heading: 0.7
-        smell_left: 0.5, smell_right: 0.5, smell: 0.0
+        senses: Vec.filled(task.senses(), 0.0)
+        hunger: 1.0, smell: 0.0, poison: 0.0
         expected: 0.0, dopamine: 0.0, burst: 0.0, sign: 1.0
-        time: 0, eaten: 0, rounds: [0]
+        time: 0, meals: 0, poisoned: 0, overeaten: 0, rounds: [0]
     }
-    s.smell = smell_at(s, s.x, s.y)
+    if task == .Hunger {
+        s.poison_x = Vec.filled(PELLETS, 0.0)
+        s.poison_y = Vec.filled(PELLETS, 0.0)
+    }
+    for i in 0..PELLETS { place(mut s, i, false) }
+    for i in 0..s.poison_x.len() { place(mut s, i, true) }
+    s.smell = smell_at(s.food_x, s.food_y, FOOD_RANGE, s.x, s.y)
+    s.poison = smell_at(s.poison_x, s.poison_y, POISON_RANGE, s.x, s.y)
     s
 }
 
-priv fn smell_at(s: Sim, x: f64, y: f64) -> f64 {
-    let sum = 0.0
-    for i in 0..PELLETS {
-        sum += std.f64.exp(-std.f64.hypot(s.food_x[i] - x, s.food_y[i] - y) / SMELL_RANGE)
+/// Puts a pellet somewhere new, not right on top of the creature.
+priv fn place(mut s: Sim, i: u64, poison: bool) {
+    let x = s.food_rng.range_f64(8.0, SIZE - 8.0)
+    let y = s.food_rng.range_f64(8.0, SIZE - 8.0)
+    while poison && std.f64.hypot(x - s.x, y - s.y) < 12.0 {
+        x = s.food_rng.range_f64(8.0, SIZE - 8.0)
+        y = s.food_rng.range_f64(8.0, SIZE - 8.0)
     }
+    if poison {
+        s.poison_x[i] = x
+        s.poison_y[i] = y
+    } else {
+        s.food_x[i] = x
+        s.food_y[i] = y
+    }
+}
+
+priv fn smell_at(xs: Vec<f64>, ys: Vec<f64>, range: f64, x: f64, y: f64) -> f64 {
+    let sum = 1.0e-6
+    for i in 0..xs.len() { sum += std.f64.exp(-std.f64.hypot(xs[i] - x, ys[i] - y) / range) }
     sum
 }
 
-/// Bounces a heading off a wall and keeps the creature inside.
-priv fn stay_inside(mut s: Sim) {
+/// Which side smells stronger, from -0.5 (all right) to 0.5 (all left). Antennae sit 50 degrees
+/// either side of the nose, and each side is compared with the other, as crossed inhibition does in
+/// real olfactory systems.
+priv fn lean(s: Sim, xs: Vec<f64>, ys: Vec<f64>, range: f64) -> f64 {
+    let left = smell_at(xs, ys, range, s.x + 4.0 * std.f64.cos(s.heading + 0.87), s.y + 4.0 * std.f64.sin(s.heading + 0.87))
+    let right = smell_at(xs, ys, range, s.x + 4.0 * std.f64.cos(s.heading - 0.87), s.y + 4.0 * std.f64.sin(s.heading - 0.87))
+    let l = 0.5 * std.f64.tanh(8.0 * range / FOOD_RANGE * std.f64.ln(left / right))
+    if s.swapped { -l } else { l }
+}
+
+/// How much poison matters here: 1 next to it, fading with distance.
+priv fn danger(s: Sim) -> f64 { std.f64.min(1.0, 2.5 * s.poison) }
+
+pub fn Sim.hungry(s: Sim) -> bool { s.hunger >= 0.5 }
+
+priv fn sense(mut s: Sim) {
+    let food = lean(s, s.food_x, s.food_y, FOOD_RANGE)
+    s.senses[0] = 0.5 + food
+    s.senses[1] = 0.5 - food
+    if s.task == .Hunger {
+        let near = danger(s)
+        let poison = lean(s, s.poison_x, s.poison_y, POISON_RANGE)
+        s.senses[2] = near * (0.5 + poison)
+        s.senses[3] = near * (0.5 - poison)
+        s.senses[4] = if s.hungry() { 1.0 } else { 0.0 }
+        s.senses[5] = if s.hungry() { 0.0 } else { 1.0 }
+    }
+}
+
+/// Two wheels: the faster right wheel turns the creature left, and the other way round.
+priv fn travel(mut s: Sim) -> f64 {
+    let left = s.brain.motor_left
+    let right = s.brain.motor_right
+    let speed = 5.0 + 0.25 * (left + right)
+    s.heading += std.f64.clamp(0.16 * (right - left), -4.0, 4.0) * DT
+    s.x += speed * std.f64.cos(s.heading) * DT
+    s.y += speed * std.f64.sin(s.heading) * DT
+    // Bounce off walls.
     let lo = 2.0
     let hi = SIZE - 2.0
     if s.x < lo || s.x > hi {
@@ -85,58 +151,72 @@ priv fn stay_inside(mut s: Sim) {
         s.y = std.f64.clamp(s.y, lo, hi)
         s.heading = -s.heading
     }
+    speed
+}
+
+/// Eats whatever is in reach. Returns 1 for a good meal, -1 for a bad one and 0 for none.
+priv fn eat(mut s: Sim) -> i64 {
+    let result: i64 = 0
+    for i in 0..PELLETS {
+        if std.f64.hypot(s.food_x[i] - s.x, s.food_y[i] - s.y) < REACH {
+            place(mut s, i, false)
+            if s.task == .Hunger && !s.hungry() {
+                s.overeaten += 1
+                result = -1
+            } else {
+                s.meals += 1
+                result = 1
+            }
+            s.hunger = 0.0
+        }
+    }
+    for i in 0..s.poison_x.len() {
+        if std.f64.hypot(s.poison_x[i] - s.x, s.poison_y[i] - s.y) < REACH {
+            place(mut s, i, true)
+            s.poisoned += 1
+            result = -1
+        }
+    }
+    s.rounds[s.rounds.len() - 1] += result
+    result
+}
+
+/// How fast a smell is growing, where 1 means heading straight at it.
+priv fn growth(now: f64, before: f64, range: f64, speed: f64) -> f64 {
+    std.f64.clamp(std.f64.ln(now / before) / DT * range / speed, -1.5, 1.5)
 }
 
 /// One millisecond of life: smell, think, move, eat, learn.
 pub fn Sim.step(mut s: Sim) {
-    // Antennae sit 50 degrees either side of the nose. Each side reports how strong its smell is
-    // compared with the other, as crossed inhibition does in real olfactory systems.
-    let lx = s.x + 4.0 * std.f64.cos(s.heading + 0.87)
-    let ly = s.y + 4.0 * std.f64.sin(s.heading + 0.87)
-    let rx = s.x + 4.0 * std.f64.cos(s.heading - 0.87)
-    let ry = s.y + 4.0 * std.f64.sin(s.heading - 0.87)
-    let contrast = std.f64.ln(smell_at(s, lx, ly) / smell_at(s, rx, ry))
-    let lean = 0.5 * std.f64.tanh(8.0 * contrast)
-    if s.swapped { lean = -lean }
-    s.smell_left = 0.5 + lean
-    s.smell_right = 0.5 - lean
+    sense(mut s)
+    s.brain.step(s.senses, s.learning, mut s.rng)
+    let speed = travel(mut s)
+    let was_hungry = s.hungry()
+    let meal = eat(mut s)
+    s.hunger = std.f64.min(1.0, s.hunger + DT * 0.5 / DIGEST)
 
-    s.brain.step(s.smell_left, s.smell_right, s.learning, mut s.rng)
-
-    // Two wheels: the faster right wheel turns the creature left, and the other way round.
-    let left = s.brain.motor_left
-    let right = s.brain.motor_right
-    let speed = 5.0 + 0.25 * (left + right)
-    s.heading += std.f64.clamp(0.16 * (right - left), -4.0, 4.0) * DT
-    s.x += speed * std.f64.cos(s.heading) * DT
-    s.y += speed * std.f64.sin(s.heading) * DT
-    stay_inside(mut s)
-
-    let ate = false
-    for i in 0..PELLETS {
-        if std.f64.hypot(s.food_x[i] - s.x, s.food_y[i] - s.y) < REACH {
-            s.food_x[i] = s.food_rng.range_f64(8.0, SIZE - 8.0)
-            s.food_y[i] = s.food_rng.range_f64(8.0, SIZE - 8.0)
-            s.eaten += 1
-            s.rounds[s.rounds.len() - 1] += 1
-            ate = true
-        }
+    // Dopamine is surprise: how much better things are getting than they have been lately. Better
+    // means closer to food when hungry, away from it when full, and always away from poison.
+    let smell = smell_at(s.food_x, s.food_y, FOOD_RANGE, s.x, s.y)
+    let poison = smell_at(s.poison_x, s.poison_y, POISON_RANGE, s.x, s.y)
+    let better = growth(smell, s.smell, FOOD_RANGE, speed)
+    if s.task == .Hunger {
+        if !s.hungry() { better = -better }
+        better -= s.brain.t.fear * danger(s) * growth(poison, s.poison, POISON_RANGE, speed)
     }
-
-    // Dopamine is surprise: how much faster the smell is growing than it has been lately.
-    let now = smell_at(s, s.x, s.y)
-    let growth = if ate { s.expected } else {
-        std.f64.clamp(std.f64.ln(now / s.smell) / DT * SMELL_RANGE / speed, -1.5, 1.5)
-    }
-    s.smell = now
-    let surprise = growth - s.expected
+    s.smell = smell
+    s.poison = poison
+    // A meal moves the pellets and hunger changes what is good, so neither is a surprise.
+    if meal != 0 { better = s.expected }
+    else if s.hungry() != was_hungry { s.expected = better }
+    let surprise = better - s.expected
     s.expected += surprise * DT / s.brain.t.tau_expect
-    if ate { s.burst = 1.0 }
+    if meal != 0 { s.burst = meal.to_f64() }
     s.burst = s.burst * (1.0 - DT / 0.3)
     if s.time % 1000 == 0 { s.sign = if s.rng.unit() < 0.5 { -1.0 } else { 1.0 } }
     s.dopamine = match s.teacher {
-        .SmellAndFood => surprise + s.burst
-        .FoodOnly => s.burst
+        .Progress => surprise + s.burst
+        .MealsOnly => s.burst
         .Scrambled => (surprise + s.burst) * s.sign
     }
     if s.learning { s.brain.reinforce(s.dopamine) }
@@ -147,4 +227,41 @@ pub fn Sim.step(mut s: Sim) {
 
 pub fn Sim.run(mut s: Sim, steps: u64) {
     for _ in 0..steps { s.step() }
+}
+
+/// How the brain would turn right now if its body stood still: 1 is firmly toward a smell and -1
+/// firmly away from it. It asks a copy, so the creature is not disturbed.
+///
+/// The answers are for food when hungry, food when full, and poison. `Food` only has the first.
+pub fn Sim.reactions(s: Sim) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let asks: Vec<(Vec<f64>, Vec<f64>)> = match s.task {
+        .Food => [([1.0, 0.0], [0.0, 1.0])]
+        .Hunger => [
+            ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
+            ([1.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
+            ([0.5, 0.5, 1.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.0, 1.0, 1.0, 0.0]),
+        ]
+    }
+    for ask in asks {
+        let turn = (left_turn(s.brain, ask.0) - left_turn(s.brain, ask.1)) / 2.0
+        if s.swapped { turn = -turn }
+        out.push(std.f64.clamp(turn / 30.0, -1.0, 1.0))
+    }
+    out
+}
+
+/// How hard the brain turns left for these senses, in spikes per second.
+priv fn left_turn(brain: Brain, senses: Vec<f64>) -> f64 {
+    let b = brain.clone()
+    b.t.babble = 0.0
+    b.urge_left = 0.0
+    b.urge_right = 0.0
+    let rng = std.rand.seeded(5)
+    let sum = 0.0
+    for i in 0u64..1000 {
+        b.step(senses, false, mut rng)
+        if i >= 200 { sum += b.motor_right - b.motor_left }
+    }
+    sum / 800.0
 }
