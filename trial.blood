@@ -1,0 +1,103 @@
+/// The memory task. The creature is held still while a smell comes briefly from one side. The smell
+/// goes, some time passes, and only then can the creature move. It has to go to the side the smell
+/// came from, and nothing outside its brain says which side that was.
+namespace spike
+
+pub const CUE: u64 = 600
+pub const CHOOSE: u64 = 5000
+pub const REST: u64 = 600
+/// How far to the side of the start the two dishes are.
+pub const DISH: f64 = 12.0
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Cue
+    Wait
+    Choose
+    Rest
+}
+
+@derive(Copy)
+pub struct Trial {
+    pub phase: Phase
+    /// Milliseconds since the phase began.
+    pub clock: u64
+    /// Milliseconds between the smell going and the creature being let go.
+    pub delay: u64
+    pub food_left: bool
+    /// Trials this round, and in all.
+    pub right: u64
+    pub done: u64
+    pub total: u64
+    /// How often the creature has been right lately, from 0 to 1. It is what it expects.
+    pub expected: f64
+    pub last_right: bool
+}
+
+pub fn Trial.new(delay: u64) -> Trial {
+    Trial { phase: .Rest, clock: 0, delay, food_left: true, right: 0, done: 0, total: 0, expected: 0.5, last_right: false }
+}
+
+priv fn enter(mut t: Trial, phase: Phase) {
+    t.phase = phase
+    t.clock = 0
+}
+
+/// Ends a trial. Dopamine jumps if this went better than usual and dips if it went worse.
+priv fn finish(mut s: Sim, correct: bool) {
+    s.trial.last_right = correct
+    s.trial.done += 1
+    s.trial.total += 1
+    let got = if correct { 1.0 } else { 0.0 }
+    s.burst = 2.0 * (got - s.trial.expected)
+    s.trial.expected += (got - s.trial.expected) * 0.1
+    if correct {
+        s.trial.right += 1
+        s.meals += 1
+    }
+    enter(mut s.trial, .Rest)
+}
+
+/// One millisecond of the memory task.
+pub fn Sim.step_trial(mut s: Sim) {
+    let cue = s.trial.phase == .Cue
+    let from_left = s.trial.food_left != s.swapped
+    s.senses[0] = if cue && from_left { 1.0 } else { 0.0 }
+    s.senses[1] = if cue && !from_left { 1.0 } else { 0.0 }
+    s.brain.step(s.senses, s.learning, mut s.rng)
+    s.trial.clock += 1
+    match s.trial.phase {
+        .Cue => { if s.trial.clock >= CUE { enter(mut s.trial, .Wait) } }
+        .Wait => { if s.trial.clock >= s.trial.delay { enter(mut s.trial, .Choose) } }
+        .Choose => {
+            let _ = travel(mut s)
+            let side = s.x - SIZE / 2.0
+            if side < -DISH { finish(mut s, s.trial.food_left) }
+            else if side > DISH { finish(mut s, !s.trial.food_left) }
+            else if s.trial.clock >= CHOOSE { finish(mut s, false) }
+        }
+        .Rest => {
+            if s.trial.clock >= REST {
+                s.x = SIZE / 2.0
+                s.y = 30.0
+                s.heading = std.f64.HALF_PI
+                s.trial.food_left = s.food_rng.unit() < 0.5
+                enter(mut s.trial, .Cue)
+            }
+        }
+    }
+    s.burst = s.burst * (1.0 - DT / 0.3)
+    if s.time % 1000 == 0 { s.sign = if s.rng.unit() < 0.5 { -1.0 } else { 1.0 } }
+    s.dopamine = if s.teacher == .Scrambled { s.burst * s.sign } else { s.burst }
+    if s.learning { s.brain.reinforce(s.dopamine) }
+
+    s.time += 1
+    // A round's score is the percentage of its trials that were right.
+    if s.time % ROUND == 0 {
+        let n = std.num.max(s.trial.done, 1)
+        s.rounds[s.rounds.len() - 1] = (100 * s.trial.right / n).to_i64()
+        s.trial.done = 0
+        s.trial.right = 0
+        s.rounds.push(0)
+    }
+}

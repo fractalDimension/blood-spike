@@ -7,6 +7,8 @@ pub enum Task {
     Food
     /// Food is good when hungry and makes it sick when full. Poison is always bad.
     Hunger
+    /// Go to the side a smell came from, some time after it has gone.
+    Memory
 }
 
 /// Groups of sense neurons: left food and right food, and for `Hunger` also left poison, right
@@ -15,6 +17,7 @@ pub fn Task.senses(t: Task) -> u64 {
     match t {
         .Food => 2
         .Hunger => 6
+        .Memory => 2
     }
 }
 
@@ -31,6 +34,7 @@ pub fn Task.sizes(t: Task, hidden: u64) -> Vec<u64> {
             1 => [48, 36, 10]
             _ => [48, 36, 18, 10]
         }
+        .Memory => [20, 24, 10]
     }
 }
 
@@ -43,12 +47,25 @@ pub fn Task.tuning(t: Task) -> Tuning {
             hidden_bias: 0.0, hidden_gain: 0.8, hidden_inhibition: 0.2, spread: 0.5
             gain: 0.4, rate: 0.015, tau_eligibility: 0.8, deep_free: 0.0
         }
+        // The smell has to be strong enough to switch off whichever side was remembered last, or the
+        // creature gets stuck on one side.
+        .Memory => Tuning {
+            loops: true, loop_gain: 0.45, hidden_bias: 0.0, hidden_gain: 1.5, hidden_inhibition: 0.25, spread: 0.3
+            gain: 0.6, rate: 0.03, hidden_rate: 0.06, tau_eligibility: 0.8
+        }
     }
 }
 
 /// Sets an answer by hand, to show about how well this body can do.
 pub fn Brain.wire_by_hand(mut b: Brain, t: Task) {
     let last = b.sizes.len() - 2
+    // Loops join each half of the hidden layer to itself, so whichever half is on stays on.
+    for n in last + 1..b.links.len() {
+        let wide = b.sizes[b.links[n].to]
+        for i in 0..wide {
+            for j in 0..wide { b.w[b.links[n].at + i * wide + j] = if (i * 2 < wide) == (j * 2 < wide) { 1.0 } else { 0.0 } }
+        }
+    }
     for l in 0..last + 1 {
         let wide = b.sizes[l + 1]
         for i in 0..b.sizes[l] {
@@ -60,7 +77,7 @@ pub fn Brain.wire_by_hand(mut b: Brain, t: Task) {
                 } else {
                     turns_right(b, t, l, i) == right
                 }
-                b.w[b.offset[l] + i * wide + j] = if on { 1.0 } else { 0.0 }
+                b.w[b.links[l].at + i * wide + j] = if on { 1.0 } else { 0.0 }
             }
         }
     }

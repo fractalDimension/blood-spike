@@ -8,10 +8,10 @@ pub const AT_POISON: u64 = 22
 pub const AT_LAYERS: u64 = 28
 pub const AT_COUNT: u64 = 33
 
-/// `task` is 0 for `Food` and 1 for `Hunger`.
+/// `task` is 0 for `Food`, 1 for `Hunger` and 2 for `Memory`.
 @export("spike_new")
 pub fn web_new(task: u32, hidden_layers: u32, seed: u32, learning: bool) -> u64 {
-    let t: Task = if task == 0 { .Food } else { .Hunger }
+    let t: Task = match task { 0 => .Food, 1 => .Hunger, _ => .Memory }
     std.hot.box_new<Sim>(Sim.new(t, hidden_layers.to_u64(), seed.to_u64(), learning, .Progress, t.tuning()))
 }
 
@@ -26,10 +26,11 @@ pub fn web_run(handle: u64, milliseconds: u32) {
 }
 
 @export("spike_set")
-pub fn web_set(handle: u64, learning: bool, swapped: bool) {
+pub fn web_set(handle: u64, learning: bool, swapped: bool, cut: bool) {
     let _ = std.hot.try_with_box_mut<Sim, ()>(handle) { mut s =>
         s.learning = learning
         s.swapped = swapped
+        s.brain.cut = cut
     }
 }
 
@@ -59,10 +60,13 @@ pub fn Sim.write(mut s: Sim, mut out: [f64]) -> u64 {
     let at_weight = AT_COUNT + neurons
     let at_rounds = at_weight + s.brain.w.len()
     if out.len() <= at_rounds { return 0 }
+    // The memory task has its own meaning for a few of the numbers.
+    let phase = match s.trial.phase { .Cue => 0.0, .Wait => 1.0, .Choose => 2.0, .Rest => 3.0f64 }
+    let outcome = (if s.trial.food_left { 1.0 } else { 0.0 }) + (if s.trial.last_right { 2.0 } else { 0.0f64 })
     let head: [f64; 16] = [
         s.x, s.y, s.heading, s.senses[0], s.senses[1], s.dopamine,
         s.brain.motor_left, s.brain.motor_right, s.time.to_f64(), s.meals.to_f64(),
-        s.poisoned.to_f64(), s.overeaten.to_f64(), s.rounds.len().to_f64(), s.hunger, 0.0, 0.0,
+        if s.task == .Memory { s.trial.total.to_f64() } else { s.poisoned.to_f64() }, s.overeaten.to_f64(), s.rounds.len().to_f64(), s.hunger, phase, outcome,
     ]
     for i in 0..16 { out[i] = head[i] }
     for i in 0..PELLETS {

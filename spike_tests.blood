@@ -117,6 +117,38 @@ test "a brain with one hidden layer learns that hunger flips what food means" {
     assert toward > 0.2 && away < -0.2
 }
 
+test "a brain with loops learns to remember, and forgets when they are cut" {
+    let s = creature(.Memory, 1, 300, true)
+    s.run(8 * ROUND)
+    assert s.rounds[7] >= 80 && s.reactions()[0] > 0.2
+    s.learning = false
+    s.brain.cut = true
+    s.run(3 * ROUND)
+    assert s.rounds[9] < 70 && s.rounds[10] < 70
+}
+
+test "a brain without loops can't do the memory task even when wired by hand" {
+    let t = Task.Memory.tuning()
+    t.loops = false
+    let s = Sim.new(.Memory, 1, 300, false, .Progress, move t)
+    s.brain.wire_by_hand(.Memory)
+    s.run(4 * ROUND)
+    for r in 0..4 { assert s.rounds[r] < 80 }
+    let with = creature(.Memory, 1, 300, false)
+    with.brain.wire_by_hand(.Memory)
+    with.run(4 * ROUND)
+    for r in 0..4 { assert with.rounds[r] >= 90 }
+}
+
+test "the smell is gone and the creature is held still while it waits" {
+    let s = creature(.Memory, 1, 1, false)
+    s.run(REST + CUE + 10)
+    assert s.trial.phase == .Wait
+    let x = s.x
+    s.run(1500)
+    assert s.trial.phase == .Wait && s.x == x && s.senses[0] == 0.0 && s.senses[1] == 0.0
+}
+
 test "the page can create, run, read and free a creature" {
     let h = web_new(1, 2, 9, true)
     let out: Vec<f64> = Vec.filled(4000, 0.0)

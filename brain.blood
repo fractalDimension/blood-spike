@@ -2,7 +2,8 @@
 /// from reward-modulated spike-timing-dependent plasticity (R-STDP).
 ///
 /// The first layer is the senses, in equal groups, and the last is the motors (left half, right
-/// half). Any layers between are hidden: nothing tells them what to stand for.
+/// half). Any layers between are hidden: nothing tells them what to stand for. The first hidden
+/// layer can also have loops: synapses from its neurons back onto each other.
 namespace spike
 
 pub const MOTOR: u64 = 5
@@ -43,6 +44,12 @@ pub struct Tuning {
     /// there. The first number is for the first hidden layer.
     pub hidden_free: f64 = 0.5
     pub deep_free: f64 = 0.5
+    /// Loops use slower synapses, so that activity can outlast what started it.
+    pub loops: bool = false
+    pub tau_loop: f64 = 0.100
+    pub loop_gain: f64 = 0.5
+    pub loop_rate: f64 = 0.03
+    pub loop_free: f64 = 0.5
     /// Slow restlessness in each motor side. It makes the creature try turns it wasn't told to.
     pub babble: f64 = 0.15
     pub tau_babble: f64 = 0.4
@@ -52,14 +59,24 @@ pub struct Tuning {
     pub fear: f64 = 1.0
 }
 
+/// All the synapses from one layer to another. The one from neuron `i` to neuron `j` is
+/// `i * sizes[to] + j` after `at`. A loop goes from a layer to itself.
+@derive(Copy)
+pub struct Link {
+    pub from: u64
+    pub to: u64
+    pub at: u64
+}
+
 pub struct Brain {
     pub t: Tuning
     pub sizes: Vec<u64>
     /// The first neuron of each layer.
     pub first: Vec<u64>
-    /// The first synapse out of each layer. The one from its neuron `i` to neuron `j` of the next
-    /// layer is `i * sizes[next] + j` further on.
-    pub offset: Vec<u64>
+    /// One link from each layer to the next, and then the loop if there is one.
+    pub links: Vec<Link>
+    /// Stops loops from carrying anything, without changing their weights.
+    pub cut: bool
     pub v: Vec<f64>
     pub rest: Vec<u64>
     pub fired: Vec<bool>
@@ -67,6 +84,8 @@ pub struct Brain {
     pub count: Vec<u64>
     /// Input arriving through synapses, and each neuron's own recent firing.
     pub drive: Vec<f64>
+    /// Input arriving through loops.
+    pub echo: Vec<f64>
     pub recent: Vec<f64>
     pub trace: Vec<f64>
     /// Weights, always within 0 to 1.
@@ -82,27 +101,33 @@ pub struct Brain {
 
 pub fn Brain.new(move sizes: Vec<u64>, move t: Tuning, mut rng: std.rand.Rng) -> Brain {
     let first: Vec<u64> = []
-    let offset: Vec<u64> = []
+    let links: Vec<Link> = []
     let neurons: u64 = 0
     let w: Vec<f64> = []
     for l in 0..sizes.len() {
         first.push(neurons)
         neurons += sizes[l]
         if l + 1 < sizes.len() {
-            offset.push(w.len())
+            links.push(Link { from: l, to: l + 1, at: w.len() })
             let spread = if l + 2 == sizes.len() { 0.08 } else { t.spread }
             for _ in 0..sizes[l] * sizes[l + 1] { w.push(rng.range_f64(0.5 - spread, 0.5 + spread)) }
         }
+    }
+    if t.loops && sizes.len() > 2 {
+        links.push(Link { from: 1, to: 1, at: w.len() })
+        for _ in 0..sizes[1] * sizes[1] { w.push(rng.range_f64(0.5 - t.spread, 0.5 + t.spread)) }
     }
     let v: Vec<f64> = []
     for _ in 0..neurons { v.push(rng.unit() * 0.8) }
     let elig: Vec<f64> = Vec.filled(w.len(), 0.0)
     Brain {
-        t, sizes, first, offset, v, w, elig
+        t, sizes, first, links, v, w, elig
+        cut: false
         rest: Vec.filled(neurons, 0)
         fired: Vec.filled(neurons, false)
         count: Vec.filled(neurons, 0)
         drive: Vec.filled(neurons, 0.0)
+        echo: Vec.filled(neurons, 0.0)
         recent: Vec.filled(neurons, 0.0)
         trace: Vec.filled(neurons, 0.0)
         urge_left: 0.0, urge_right: 0.0
@@ -144,7 +169,7 @@ pub fn Brain.step(mut b: Brain, senses: Vec<f64>, learning: bool, mut rng: std.r
         for k in b.first[l]..b.first[l + 1] { pool += b.recent[k] }
         let gain = b.t.hidden_gain * 20.0 / b.sizes[l - 1].to_f64()
         for k in b.first[l]..b.first[l + 1] {
-            let input = b.t.hidden_bias + gain * b.drive[k] - b.t.hidden_inhibition * (pool - b.recent[k])
+            let input = b.t.hidden_bias + gain * b.drive[k] + b.t.loop_gain * b.echo[k] - b.t.hidden_inhibition * (pool - b.recent[k])
             integrate(mut b, k, input, mut rng)
         }
     }
@@ -171,9 +196,11 @@ pub fn Brain.step(mut b: Brain, senses: Vec<f64>, learning: bool, mut rng: std.r
     if learning { mark(mut b) }
 
     let keep_syn = 1.0 - DT / b.t.tau_synapse
+    let keep_loop = 1.0 - DT / b.t.tau_loop
     let keep_trace = 1.0 - DT / b.t.tau_stdp
     for k in 0..b.v.len() {
         b.drive[k] = b.drive[k] * keep_syn
+        b.echo[k] = b.echo[k] * keep_loop
         b.recent[k] = b.recent[k] * keep_syn
         b.trace[k] = b.trace[k] * keep_trace
         if b.fired[k] {
@@ -181,12 +208,21 @@ pub fn Brain.step(mut b: Brain, senses: Vec<f64>, learning: bool, mut rng: std.r
             b.trace[k] += 1.0
         }
     }
-    for l in 0..last {
-        let wide = b.sizes[l + 1]
-        for i in 0..b.sizes[l] {
-            if b.fired[b.first[l] + i] {
-                let row = b.offset[l] + i * wide
-                for j in 0..wide { b.drive[b.first[l + 1] + j] += b.w[row + j] }
+    for n in 0..b.links.len() {
+        let link = b.links[n]
+        let wide = b.sizes[link.to]
+        let target = b.first[link.to]
+        let loops = link.from == link.to
+        // A loop's input is averaged, so its strength doesn't depend on how slow it is.
+        let kick = b.t.tau_synapse / b.t.tau_loop
+        for i in 0..b.sizes[link.from] {
+            if b.fired[b.first[link.from] + i] {
+                let row = link.at + i * wide
+                if loops && !b.cut {
+                    for j in 0..wide { if i != j { b.echo[target + j] += kick * b.w[row + j] } }
+                } else if !loops {
+                    for j in 0..wide { b.drive[target + j] += b.w[row + j] }
+                }
             }
         }
     }
@@ -203,17 +239,21 @@ pub fn Brain.step(mut b: Brain, senses: Vec<f64>, learning: bool, mut rng: std.r
 }
 
 priv fn mark(mut b: Brain) {
-    for l in 0..b.sizes.len() - 1 {
-        let wide = b.sizes[l + 1]
+    for n in 0..b.links.len() {
+        let link = b.links[n]
+        let wide = b.sizes[link.to]
+        let tall = b.sizes[link.from]
+        let source = b.first[link.from]
+        let target = b.first[link.to]
         for j in 0..wide {
-            if b.fired[b.first[l + 1] + j] {
-                for i in 0..b.sizes[l] { b.elig[b.offset[l] + i * wide + j] += b.trace[b.first[l] + i] }
+            if b.fired[target + j] {
+                for i in 0..tall { b.elig[link.at + i * wide + j] += b.trace[source + i] }
             }
         }
-        for i in 0..b.sizes[l] {
-            if b.fired[b.first[l] + i] {
-                let row = b.offset[l] + i * wide
-                for j in 0..wide { b.elig[row + j] -= b.t.depression * b.trace[b.first[l + 1] + j] }
+        for i in 0..tall {
+            if b.fired[source + i] {
+                let row = link.at + i * wide
+                for j in 0..wide { b.elig[row + j] -= b.t.depression * b.trace[target + j] }
             }
         }
     }
@@ -226,26 +266,28 @@ pub fn Brain.reinforce(mut b: Brain, dopamine: f64) {
     b.saved_dopamine += dopamine
     b.waiting += 1
     if b.waiting < BATCH { return }
-    let last = b.sizes.len() - 2
+    let last = b.sizes.len() - 1
     let fade = 1.0 - BATCH.to_f64() * DT / b.t.tau_eligibility
-    for l in 0..last + 1 {
-        let wide = b.sizes[l + 1]
-        let tall = b.sizes[l]
-        let hidden = l < last
-        let free = if !hidden { 0.0 } else if l == 0 { b.t.hidden_free } else { b.t.deep_free }
-        let signal = b.saved_dopamine + free * BATCH.to_f64()
-        let step = (if hidden { b.t.hidden_rate } else { b.t.rate }) * signal * DT
+    for n in 0..b.links.len() {
+        let link = b.links[n]
+        let wide = b.sizes[link.to]
+        let tall = b.sizes[link.from]
+        let (rate, free) = if link.to == last { (b.t.rate, 0.0f64) }
+            else if link.from == link.to { (b.t.loop_rate, b.t.loop_free) }
+            else if link.from == 0 { (b.t.hidden_rate, b.t.hidden_free) }
+            else { (b.t.hidden_rate, b.t.deep_free) }
+        let step = rate * (b.saved_dopamine + free * BATCH.to_f64()) * DT
         // The competition runs both ways: a neuron that listens more to one input must listen less
         // to another. It makes hidden neurons specialise and keeps the motors balanced, so the
         // creature can't drift into turning in circles.
         let column: Vec<f64> = Vec.filled(wide, 0.0)
         let all = 0.0
         for i in 0..tall {
-            for j in 0..wide { column[j] += b.elig[b.offset[l] + i * wide + j] / tall.to_f64() }
+            for j in 0..wide { column[j] += b.elig[link.at + i * wide + j] / tall.to_f64() }
         }
         for j in 0..wide { all += column[j] / wide.to_f64() }
         for i in 0..tall {
-            let row = b.offset[l] + i * wide
+            let row = link.at + i * wide
             let mean = 0.0
             for j in 0..wide { mean += b.elig[row + j] }
             mean = mean / wide.to_f64() - all

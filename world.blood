@@ -45,6 +45,8 @@ pub struct Sim {
     pub expected: f64
     pub dopamine: f64
     pub burst: f64
+    /// Used only by `Memory`.
+    pub trial: Trial
     pub sign: f64
     pub time: u64
     pub meals: u64
@@ -66,13 +68,14 @@ pub fn Sim.new(task: Task, hidden: u64, seed: u64, learning: bool, teacher: Teac
         x: SIZE / 2.0, y: SIZE / 2.0, heading: 0.7
         senses: Vec.filled(task.senses(), 0.0)
         hunger: 1.0, smell: 0.0, poison: 0.0
-        expected: 0.0, dopamine: 0.0, burst: 0.0, sign: 1.0
+        expected: 0.0, dopamine: 0.0, burst: 0.0, sign: 1.0, trial: Trial.new(2000)
         time: 0, meals: 0, poisoned: 0, overeaten: 0, rounds: [0]
     }
     if task == .Hunger {
         s.poison_x = Vec.filled(PELLETS, 0.0)
         s.poison_y = Vec.filled(PELLETS, 0.0)
     }
+    if task == .Memory { return s }
     for i in 0..PELLETS { place(mut s, i, false) }
     for i in 0..s.poison_x.len() { place(mut s, i, true) }
     s.smell = smell_at(s.food_x, s.food_y, FOOD_RANGE, s.x, s.y)
@@ -188,6 +191,10 @@ priv fn growth(now: f64, before: f64, range: f64, speed: f64) -> f64 {
 
 /// One millisecond of life: smell, think, move, eat, learn.
 pub fn Sim.step(mut s: Sim) {
+    if s.task == .Memory {
+        s.step_trial()
+        return
+    }
     sense(mut s)
     s.brain.step(s.senses, s.learning, mut s.rng)
     let speed = travel(mut s)
@@ -232,35 +239,43 @@ pub fn Sim.run(mut s: Sim, steps: u64) {
 /// How the brain would turn right now if its body stood still: 1 is firmly toward a smell and -1
 /// firmly away from it. It asks a copy, so the creature is not disturbed.
 ///
-/// The answers are for food when hungry, food when full, and poison. `Food` only has the first.
+/// For `Hunger` the answers are for food when hungry, food when full, and poison. The other tasks
+/// have one answer.
 pub fn Sim.reactions(s: Sim) -> Vec<f64> {
     let out: Vec<f64> = []
     let asks: Vec<(Vec<f64>, Vec<f64>)> = match s.task {
-        .Food => [([1.0, 0.0], [0.0, 1.0])]
+        .Food | .Memory => [([1.0, 0.0], [0.0, 1.0])]
         .Hunger => [
             ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], [0.0, 1.0, 0.0, 0.0, 1.0, 0.0]),
             ([1.0, 0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.0, 0.0, 1.0]),
             ([0.5, 0.5, 1.0, 0.0, 1.0, 0.0], [0.5, 0.5, 0.0, 1.0, 1.0, 0.0]),
         ]
     }
+    // For `Memory` the smell stops and the answer comes as long after it as in the task.
+    let gone = if s.task == .Memory { CUE + s.trial.delay } else { 0 }
     for ask in asks {
-        let turn = (left_turn(s.brain, ask.0) - left_turn(s.brain, ask.1)) / 2.0
+        let turn = (left_turn(s.brain, ask.0, gone) - left_turn(s.brain, ask.1, gone)) / 2.0
         if s.swapped { turn = -turn }
         out.push(std.f64.clamp(turn / 30.0, -1.0, 1.0))
     }
     out
 }
 
-/// How hard the brain turns left for these senses, in spikes per second.
-priv fn left_turn(brain: Brain, senses: Vec<f64>) -> f64 {
+/// How hard the brain turns left, in spikes per second. It senses `senses` all along or, if `gone`
+/// is not 0, only for the length of a cue, and answers after `gone` milliseconds.
+priv fn left_turn(brain: Brain, senses: Vec<f64>, gone: u64) -> f64 {
     let b = brain.clone()
     b.t.babble = 0.0
     b.urge_left = 0.0
     b.urge_right = 0.0
     let rng = std.rand.seeded(5)
+    let nothing: Vec<f64> = Vec.filled(senses.len(), 0.0)
     let sum = 0.0
+    for i in 0..gone {
+        if i < CUE { b.step(senses, false, mut rng) } else { b.step(nothing, false, mut rng) }
+    }
     for i in 0u64..1000 {
-        b.step(senses, false, mut rng)
+        if gone > 0 { b.step(nothing, false, mut rng) } else { b.step(senses, false, mut rng) }
         if i >= 200 { sum += b.motor_right - b.motor_left }
     }
     sum / 800.0
